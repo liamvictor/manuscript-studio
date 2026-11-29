@@ -1,0 +1,13 @@
+# Logs and system files
+*.log
+.DS_Store
+Thumbs.db
+
+# Dependencies & Build artifacts (if added later)
+node_modules/
+dist/
+build/
+
+# Local editor settings
+.vscode/
+.idea/
