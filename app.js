@@ -838,6 +838,14 @@ function setupTopBarEvents() {
     const newTheme = state.theme === 'dark' ? 'light' : 'dark';
     applyTheme(newTheme);
   });
+
+  // Help & User Guide Modal
+  const helpBtn = document.getElementById('btn-help-modal');
+  if (helpBtn) {
+    helpBtn.addEventListener('click', () => {
+      openHelpModal();
+    });
+  }
 }
 
 function toggleSplitScreen() {
@@ -978,6 +986,9 @@ function setupKeyboardShortcuts() {
     } else if (modifier && (e.key === '-' || e.key === '_')) {
       e.preventDefault();
       changeEditorFontSize(-1);
+    } else if (e.key === 'F1') {
+      e.preventDefault();
+      openHelpModal();
     }
   });
 }
@@ -1679,4 +1690,104 @@ function openTypographyModal() {
   });
 
   updatePreview();
+}
+
+// 6. User Guide & Help Documentation Modal
+function openHelpModal() {
+  const bodyHtml = `
+    <div style="font-size: 0.92rem; line-height: 1.6; color: var(--text-main);">
+      <!-- Quick Overview -->
+      <div style="padding: 12px 14px; background: var(--accent-light); border-radius: 8px; margin-bottom: 18px; border-left: 4px solid var(--accent-color);">
+        <strong>Manuscript Studio</strong> is a fast, local-first writing environment built for long manuscripts, novels, and research. All projects are stored in your browser's IndexedDB database and can be synchronised directly to a local Git directory.
+      </div>
+
+      <!-- Section 1: The Binder -->
+      <div style="margin-bottom: 18px;">
+        <h4 style="font-size: 1.05rem; margin-bottom: 6px;">1. The Binder & Project Hierarchy</h4>
+        <ul style="padding-left: 20px; margin-bottom: 8px;">
+          <li><strong>Manuscript:</strong> Holds the parts, chapters, and scenes of your book. Only items in Manuscript are exported when compiling.</li>
+          <li><strong>Research:</strong> Character sheets, world-building lore, timelines, and reference notes. Kept separate from your draft but easily viewable side-by-side.</li>
+          <li><strong>Trash:</strong> Recoverable holding area for discarded scenes. Items can be restored at any time or emptied permanently.</li>
+          <li><strong>Drag-and-Drop:</strong> Drag items up or down to reorder, or drop them directly into folders to nest them.</li>
+          <li><strong>Inline Renaming:</strong> Double-click any title in the Binder (or click the ✏️ pencil icon) to rename.</li>
+        </ul>
+      </div>
+
+      <hr style="border: 0; border-top: 1px solid var(--border-color); margin: 16px 0;">
+
+      <!-- Section 2: Writing & Split-Screen -->
+      <div style="margin-bottom: 18px;">
+        <h4 style="font-size: 1.05rem; margin-bottom: 6px;">2. Writing, Scrivenings & Split Screen</h4>
+        <ul style="padding-left: 20px; margin-bottom: 8px;">
+          <li><strong>Distraction-Free Editor:</strong> Supports Bold, Italic, Headings (H1/H2/H3), Blockquotes, lists, and scene breaks (<code>***</code>). Content is saved automatically as clean Markdown.</li>
+          <li><strong>Continuous Scroll (Scrivenings Mode):</strong> Click any Chapter folder or Part folder to view and edit all its child scenes stacked vertically in a single continuous canvas.</li>
+          <li><strong>Split-Screen Workspace (<code>Ctrl+\\</code>):</strong> Click the <strong>◫ Split Screen</strong> button in the top bar to open two independent panes side-by-side (e.g. drafting on the left while reading research notes on the right).</li>
+        </ul>
+      </div>
+
+      <hr style="border: 0; border-top: 1px solid var(--border-color); margin: 16px 0;">
+
+      <!-- Section 3: Git Sync & Import/Export -->
+      <div style="margin-bottom: 18px;">
+        <h4 style="font-size: 1.05rem; margin-bottom: 6px;">3. Git-Friendly Folder Synchronisation & Importers</h4>
+        <ul style="padding-left: 20px; margin-bottom: 8px;">
+          <li><strong>Link Local Folder:</strong> Click <strong>Link Local Folder</strong> in the top bar to mirror your active project into clean numbered Markdown files on disk (e.g. <code>Manuscript/01-chapter-one/01-scene.md</code>) for clean Git diffs.</li>
+          <li><strong>Pull from Disk:</strong> If you run <code>git pull</code> or edit files externally, use Pull from Disk to refresh your Binder.</li>
+          <li><strong>File Importer:</strong> Import <code>.md</code> and <code>.txt</code> files with automatic heading splitting, or import entire Scrivener <code>.scriv</code> projects with XML manifest and RTF parsing.</li>
+          <li><strong>Compile:</strong> Export your manuscript to <strong>Print / PDF</strong>, <strong>Markdown</strong>, <strong>HTML</strong>, or <strong>Plain Text</strong> with customisable typography and chapter page breaks.</li>
+        </ul>
+      </div>
+
+      <hr style="border: 0; border-top: 1px solid var(--border-color); margin: 16px 0;">
+
+      <!-- Section 4: Keyboard Shortcuts -->
+      <div>
+        <h4 style="font-size: 1.05rem; margin-bottom: 8px;">4. Keyboard Shortcuts</h4>
+        <table style="width: 100%; border-collapse: collapse; font-size: 0.85rem;">
+          <thead>
+            <tr style="border-bottom: 1px solid var(--border-color); text-align: left;">
+              <th style="padding: 6px 8px;">Action</th>
+              <th style="padding: 6px 8px;">Shortcut</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr style="border-bottom: 1px solid var(--border-subtle);"><td style="padding: 6px 8px;">Add New Page</td><td style="padding: 6px 8px;"><code>Ctrl + N</code> (or <code>Cmd + N</code>)</td></tr>
+            <tr style="border-bottom: 1px solid var(--border-subtle);"><td style="padding: 6px 8px;">Toggle Split-Screen</td><td style="padding: 6px 8px;"><code>Ctrl + \\</code> (or <code>Cmd + \\</code>)</td></tr>
+            <tr style="border-bottom: 1px solid var(--border-subtle);"><td style="padding: 6px 8px;">Bold / Italic / Underline</td><td style="padding: 6px 8px;"><code>Ctrl + B</code> / <code>Ctrl + I</code> / <code>Ctrl + U</code></td></tr>
+            <tr style="border-bottom: 1px solid var(--border-subtle);"><td style="padding: 6px 8px;">Headings (H1 / H2 / H3)</td><td style="padding: 6px 8px;"><code>Ctrl + 1</code> / <code>Ctrl + 2</code> / <code>Ctrl + 3</code></td></tr>
+            <tr style="border-bottom: 1px solid var(--border-subtle);"><td style="padding: 6px 8px;">Increase / Decrease Font Size</td><td style="padding: 6px 8px;"><code>Ctrl + =</code> / <code>Ctrl + -</code></td></tr>
+            <tr style="border-bottom: 1px solid var(--border-subtle);"><td style="padding: 6px 8px;">Force Immediate Save</td><td style="padding: 6px 8px;"><code>Ctrl + S</code></td></tr>
+            <tr><td style="padding: 6px 8px;">Open User Guide / Help</td><td style="padding: 6px 8px;"><code>F1</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+
+  renderModal('Studio User Guide & Reference Manual', bodyHtml, [
+    {
+      label: 'Add Guide to Research Notes',
+      primary: false,
+      onClick: async () => {
+        // Create a research note with the guide content
+        const guideDoc = await createItem({
+          projectId: state.currentProject.id,
+          parentId: null,
+          rootType: 'research',
+          type: 'document',
+          title: 'Manuscript Studio Manual',
+          content: `# Manuscript Studio User Guide\n\n- **Binder:** Reorder scenes and folders by dragging.\n- **Scrivenings Mode:** Click any folder to read all scenes stacked vertically.\n- **Split Screen:** Press Ctrl+\\ to view research notes side-by-side with your active scene.\n- **Git Sync:** Link a local directory to export clean numbered Markdown files for Git.\n- **Compilation:** Click Compile in the top bar to export to PDF, HTML, Markdown, or Plain Text.`
+        });
+        await refreshBinderItems();
+        selectItem(guideDoc.id, state.activePaneTarget);
+        closeModal();
+        alert('User guide added to your Research folder for quick side-by-side reference!');
+      }
+    },
+    {
+      label: 'Close',
+      primary: true,
+      onClick: closeModal
+    }
+  ]);
 }
