@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1b3a57"/>
+      <stop offset="100%" stop-color="#0e1f30"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#d4af37"/>
+      <stop offset="100%" stop-color="#aa820a"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <rect x="76" y="86" width="360" height="340" rx="18" fill="#fcfbf7" stroke="url(#accent)" stroke-width="6"/>
+  <!-- Spine -->
+  <path d="M 140 86 L 140 426" stroke="#dcdad3" stroke-width="4" stroke-dasharray="8 6"/>
+  <!-- Binder Ring Marks -->
+  <circle cx="108" cy="150" r="14" fill="#2c5e8a"/>
+  <circle cx="108" cy="256" r="14" fill="#2c5e8a"/>
+  <circle cx="108" cy="362" r="14" fill="#2c5e8a"/>
+  <!-- Text lines -->
+  <line x1="175" y1="150" x2="385" y2="150" stroke="#2c5e8a" stroke-width="12" stroke-linecap="round"/>
+  <line x1="175" y1="195" x2="345" y2="195" stroke="#718096" stroke-width="8" stroke-linecap="round"/>
+  <line x1="175" y1="235" x2="370" y2="235" stroke="#718096" stroke-width="8" stroke-linecap="round"/>
+  <line x1="175" y1="275" x2="310" y2="275" stroke="#718096" stroke-width="8" stroke-linecap="round"/>
+  <!-- Quill Nib -->
+  <path d="M 330 380 L 390 320 C 405 305 410 280 395 265 C 380 250 355 255 340 270 L 290 320 L 280 390 Z" fill="url(#accent)"/>
+  <line x1="330" y1="330" x2="280" y2="390" stroke="#0e1f30" stroke-width="3"/>
+</svg>

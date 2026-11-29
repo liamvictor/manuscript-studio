@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#2c5e8a" />
+  <meta name="description" content="Personal Scrivener-style writing studio with Git folder sync, drag-and-drop binder, and offline PWA support." />
+  <title>Manuscript Studio</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="icon.svg" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app-container">
+    <!-- Top Navigation Bar -->
+    <header id="top-bar">
+      <div class="top-bar-left">
+        <div class="brand-badge" id="brand-logo-btn" title="Manuscript Studio">
+          <img src="icon.svg" alt="Manuscript Logo" class="brand-icon" />
+          <span>Manuscript</span>
+        </div>
+        <button class="project-selector-btn" id="project-selector-btn" title="Switch or manage projects">
+          <span id="active-project-title">The Shadow of St. Jude’s</span>
+          <span style="font-size: 0.7rem;">▼</span>
+        </button>
+      </div>
+
+      <div class="top-bar-centre">
+        <button class="nav-btn" id="btn-toggle-split" title="Toggle Split-Screen Workspace (Ctrl+\)">
+          <span>◫</span>
+          <span class="btn-label">Split Screen</span>
+        </button>
+        <button class="nav-btn" id="btn-link-folder" title="Link to local directory for clean Git synchronisation">
+          <span>📁</span>
+          <span id="sync-btn-label">Link Local Folder</span>
+        </button>
+      </div>
+
+      <div class="top-bar-right">
+        <button class="nav-btn" id="btn-import-modal" title="Import Markdown, Plain Text, or Scrivener projects">
+          <span>📥</span>
+          <span>Import</span>
+        </button>
+        <button class="nav-btn primary" id="btn-compile-modal" title="Compile and export manuscript to PDF, HTML, Markdown or Text">
+          <span>📑</span>
+          <span>Compile</span>
+        </button>
+        <button class="icon-btn" id="btn-theme-toggle" title="Toggle Light / Dark theme">
+          <span id="theme-icon">🌙</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Workspace Frame -->
+    <main id="main-frame">
+      <!-- Binder Sidebar -->
+      <aside id="binder-sidebar">
+        <div class="binder-header">
+          <div class="binder-title-row">
+            <span class="binder-heading">Binder</span>
+            <div class="binder-action-group">
+              <button class="icon-btn" id="btn-add-page" title="Add new document / scene (+ Page)">
+                <span>+ 📄 Page</span>
+              </button>
+              <button class="icon-btn" id="btn-add-folder" title="Add new folder / chapter (+ Folder)">
+                <span>+ 📁 Folder</span>
+              </button>
+            </div>
+          </div>
+          <input type="text" id="binder-search" class="binder-search-input" placeholder="Search manuscript and notes…" aria-label="Search binder items" />
+        </div>
+
+        <div class="binder-tree-container" id="binder-tree-container">
+          <!-- Manuscript Root -->
+          <div class="binder-root-section" data-root="manuscript">
+            <div class="binder-root-header" id="root-header-manuscript" data-root="manuscript">
+              <div class="binder-root-left">
+                <span class="binder-chevron expanded" id="chevron-manuscript">▶</span>
+                <span>📖</span>
+                <strong>Manuscript</strong>
+              </div>
+              <span class="badge-count" id="count-manuscript">0</span>
+            </div>
+            <ul class="binder-node-list" id="tree-manuscript"></ul>
+          </div>
+
+          <!-- Research Root -->
+          <div class="binder-root-section" data-root="research">
+            <div class="binder-root-header" id="root-header-research" data-root="research">
+              <div class="binder-root-left">
+                <span class="binder-chevron expanded" id="chevron-research">▶</span>
+                <span>💡</span>
+                <strong>Research</strong>
+              </div>
+              <span class="badge-count" id="count-research">0</span>
+            </div>
+            <ul class="binder-node-list" id="tree-research"></ul>
+          </div>
+
+          <!-- Trash Root -->
+          <div class="binder-root-section" data-root="trash">
+            <div class="binder-root-header" id="root-header-trash" data-root="trash">
+              <div class="binder-root-left">
+                <span class="binder-chevron" id="chevron-trash">▶</span>
+                <span>🗑️</span>
+                <strong>Trash</strong>
+              </div>
+              <div style="display: flex; align-items: center; gap: 4px;">
+                <span class="badge-count" id="count-trash">0</span>
+                <button class="binder-item-action-btn" id="btn-empty-trash" title="Empty Trash permanently" style="font-size: 0.7rem;">Empty</button>
+              </div>
+            </div>
+            <ul class="binder-node-list" id="tree-trash" style="display: none;"></ul>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Central Editor Workspace (Supports Split-Screen) -->
+      <section id="workspace-area">
+        <!-- Primary Left Pane -->
+        <div class="editor-pane" id="pane-primary">
+          <div class="pane-header">
+            <div class="pane-title-wrap">
+              <span id="primary-item-icon">📄</span>
+              <span id="primary-item-title">Loading…</span>
+              <span class="pane-badge" id="primary-pane-mode">Document</span>
+            </div>
+            <div class="pane-stats-snippet" id="primary-pane-stats">0 words</div>
+          </div>
+
+          <!-- Toolbar -->
+          <div class="editor-toolbar" id="toolbar-primary">
+            <button class="tool-btn" data-cmd="bold" title="Bold (Ctrl+B)"><strong>B</strong></button>
+            <button class="tool-btn" data-cmd="italic" title="Italic (Ctrl+I)"><em>I</em></button>
+            <button class="tool-btn" data-cmd="underline" title="Underline (Ctrl+U)"><u>U</u></button>
+            <button class="tool-btn" data-cmd="strikeThrough" title="Strikethrough"><s>S</s></button>
+            <div class="tool-divider"></div>
+            <button class="tool-btn" data-cmd="heading" data-val="1" title="Heading 1 (Ctrl+1)">H1</button>
+            <button class="tool-btn" data-cmd="heading" data-val="2" title="Heading 2 (Ctrl+2)">H2</button>
+            <button class="tool-btn" data-cmd="heading" data-val="3" title="Heading 3 (Ctrl+3)">H3</button>
+            <button class="tool-btn" data-cmd="paragraph" title="Normal Paragraph (Ctrl+0)">¶</button>
+            <div class="tool-divider"></div>
+            <button class="tool-btn" data-cmd="insertUnorderedList" title="Bullet List">• List</button>
+            <button class="tool-btn" data-cmd="insertOrderedList" title="Numbered List">1. List</button>
+            <button class="tool-btn" data-cmd="blockquote" title="Blockquote">” Quote</button>
+            <button class="tool-btn" data-cmd="scene-divider" title="Scene Divider (***)">*** Divider</button>
+          </div>
+
+          <!-- Scrollable Canvas -->
+          <div class="editor-scroll-container">
+            <div class="editor-content-wrapper">
+              <div class="writing-canvas" id="canvas-primary" contenteditable="true" spellcheck="true"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Secondary Right Pane (Split Screen) -->
+        <div class="editor-pane" id="pane-secondary" style="display: none;">
+          <div class="pane-header">
+            <div class="pane-title-wrap">
+              <span id="secondary-item-icon">📄</span>
+              <span id="secondary-item-title">Secondary View</span>
+              <span class="pane-badge" id="secondary-pane-mode">Split View</span>
+            </div>
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <div class="pane-stats-snippet" id="secondary-pane-stats">0 words</div>
+              <button class="icon-btn" id="btn-close-split" title="Close split screen">✕</button>
+            </div>
+          </div>
+
+          <!-- Secondary Toolbar -->
+          <div class="editor-toolbar" id="toolbar-secondary">
+            <button class="tool-btn" data-cmd="bold" title="Bold"><strong>B</strong></button>
+            <button class="tool-btn" data-cmd="italic" title="Italic"><em>I</em></button>
+            <button class="tool-btn" data-cmd="heading" data-val="2" title="Heading 2">H2</button>
+            <button class="tool-btn" data-cmd="paragraph" title="Paragraph">¶</button>
+            <button class="tool-btn" data-cmd="insertUnorderedList" title="Bullet List">• List</button>
+            <button class="tool-btn" data-cmd="scene-divider" title="Scene Divider">***</button>
+          </div>
+
+          <!-- Secondary Scrollable Canvas -->
+          <div class="editor-scroll-container">
+            <div class="editor-content-wrapper">
+              <div class="writing-canvas" id="canvas-secondary" contenteditable="true" spellcheck="true"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom Status Bar -->
+    <footer id="status-bar">
+      <div class="status-group">
+        <span>Active Page: <strong id="stat-active-page">0 words</strong></span>
+        <span>Selected Section: <strong id="stat-active-section">0 words</strong></span>
+        <span>Manuscript: <strong id="stat-manuscript-total">0 words</strong></span>
+        <span>Est. Reading Time: <strong id="stat-reading-time">0 min</strong></span>
+      </div>
+      <div class="status-group">
+        <span id="save-status-indicator" class="status-badge saved">All changes saved</span>
+        <span id="sync-status-indicator" class="status-badge" style="cursor: pointer;" title="Click to view folder sync status">Folder: Unlinked</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Modals Container -->
+  <div id="modal-container"></div>
+
+  <!-- Main Application Controller -->
+  <script type="module" src="app.js"></script>
+</body>
+</html>
