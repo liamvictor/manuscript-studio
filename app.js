@@ -85,8 +85,8 @@ const FONT_MAP = {
 };
 
 const typographyDefaults = {
-  uiFont: 'serif',
-  uiFontSize: 15.5,
+  uiFont: 'system',
+  uiFontSize: 15,
   editorFont: 'serif',
   editorFontSize: 20,
   editorLineHeight: 1.8
@@ -94,21 +94,20 @@ const typographyDefaults = {
 
 function getStoredTypography() {
   try {
-    const raw = localStorage.getItem('manuscript_typography_v2');
+    const raw = localStorage.getItem('manuscript_typography_v3');
     if (raw) return { ...typographyDefaults, ...JSON.parse(raw) };
 
-    const legacy = localStorage.getItem('manuscript_typography');
+    const legacy = localStorage.getItem('manuscript_typography_v2') || localStorage.getItem('manuscript_typography');
     if (legacy) {
       const parsed = JSON.parse(legacy);
-      // Migrate legacy preferences so serif and larger size take effect as the new default
       const migrated = {
         ...typographyDefaults,
         ...parsed,
-        uiFont: (parsed.uiFont === 'system' || !parsed.uiFont) ? 'serif' : parsed.uiFont,
-        uiFontSize: (parsed.uiFontSize === 14 || !parsed.uiFontSize) ? 15.5 : parsed.uiFontSize,
-        editorFontSize: (parsed.editorFontSize === 18 || !parsed.editorFontSize) ? 20 : parsed.editorFontSize
+        uiFont: 'system', // Default interface font is sans-serif
+        uiFontSize: parsed.uiFontSize || 15,
+        editorFontSize: parsed.editorFontSize || 20
       };
-      localStorage.setItem('manuscript_typography_v2', JSON.stringify(migrated));
+      localStorage.setItem('manuscript_typography_v3', JSON.stringify(migrated));
       return migrated;
     }
   } catch (e) {
@@ -123,9 +122,10 @@ export function applyTypography(settings = {}) {
   state.typography = { ...state.typography, ...settings };
   localStorage.setItem('manuscript_typography', JSON.stringify(state.typography));
   localStorage.setItem('manuscript_typography_v2', JSON.stringify(state.typography));
+  localStorage.setItem('manuscript_typography_v3', JSON.stringify(state.typography));
 
   const root = document.documentElement;
-  const uiFontVal = FONT_MAP.ui[state.typography.uiFont] || FONT_MAP.ui.serif;
+  const uiFontVal = FONT_MAP.ui[state.typography.uiFont] || FONT_MAP.ui.system;
   const editorFontVal = FONT_MAP.editor[state.typography.editorFont] || FONT_MAP.editor.serif;
 
   root.style.setProperty('--font-ui', uiFontVal);
@@ -866,6 +866,14 @@ function toggleSplitScreen() {
 }
 
 function setupBinderGlobalEvents() {
+  // Binder Fonts & Appearance Button
+  const binderFontsBtn = document.getElementById('btn-binder-fonts');
+  if (binderFontsBtn) {
+    binderFontsBtn.addEventListener('click', () => {
+      openTypographyModal();
+    });
+  }
+
   // Search filter
   const searchInput = document.getElementById('binder-search');
   searchInput.addEventListener('input', (e) => {
@@ -1453,9 +1461,9 @@ function openTypographyModal() {
   const t = state.typography || typographyDefaults;
 
   const uiFonts = [
-    { key: 'serif', name: 'Book Serif (Default)', sample: 'Aa', font: FONT_MAP.ui.serif },
-    { key: 'system', name: 'System Sans', sample: 'Aa', font: FONT_MAP.ui.system },
+    { key: 'system', name: 'System Sans (Default)', sample: 'Aa', font: FONT_MAP.ui.system },
     { key: 'inter', name: 'Modern Clean', sample: 'Aa', font: FONT_MAP.ui.inter },
+    { key: 'serif', name: 'Book Serif', sample: 'Aa', font: FONT_MAP.ui.serif },
     { key: 'humanist', name: 'Humanist', sample: 'Aa', font: FONT_MAP.ui.humanist },
     { key: 'mono', name: 'Monospace', sample: 'Aa', font: FONT_MAP.ui.mono }
   ];
