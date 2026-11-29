@@ -63,8 +63,72 @@ const state = {
   secondaryItemId: null,
   expandedFolderIds: new Set(['root_manuscript', 'root_research']),
   searchQuery: '',
-  theme: localStorage.getItem('manuscript_theme') || 'light'
+  theme: localStorage.getItem('manuscript_theme') || 'light',
+  typography: null
 };
+
+// Typography Configuration & Mappings
+const FONT_MAP = {
+  ui: {
+    system: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif',
+    inter: '"Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+    humanist: '"Segoe UI", "Calibri", "Candara", sans-serif',
+    mono: '"SF Mono", Consolas, "Liberation Mono", Menlo, monospace'
+  },
+  editor: {
+    serif: 'Georgia, "Times New Roman", Garamond, serif',
+    sans: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif',
+    mono: '"SF Mono", Consolas, Monaco, "Courier New", monospace',
+    dyslexic: '"Atkinson Hyperlegible", "Trebuchet MS", "Segoe UI", sans-serif'
+  }
+};
+
+const typographyDefaults = {
+  uiFont: 'system',
+  uiFontSize: 14,
+  editorFont: 'serif',
+  editorFontSize: 18,
+  editorLineHeight: 1.8
+};
+
+function getStoredTypography() {
+  try {
+    const raw = localStorage.getItem('manuscript_typography');
+    if (raw) return { ...typographyDefaults, ...JSON.parse(raw) };
+  } catch (e) {
+    console.warn('Failed to parse typography settings', e);
+  }
+  return { ...typographyDefaults };
+}
+
+state.typography = getStoredTypography();
+
+export function applyTypography(settings = {}) {
+  state.typography = { ...state.typography, ...settings };
+  localStorage.setItem('manuscript_typography', JSON.stringify(state.typography));
+
+  const root = document.documentElement;
+  const uiFontVal = FONT_MAP.ui[state.typography.uiFont] || FONT_MAP.ui.system;
+  const editorFontVal = FONT_MAP.editor[state.typography.editorFont] || FONT_MAP.editor.serif;
+
+  root.style.setProperty('--font-ui', uiFontVal);
+  root.style.setProperty('--font-size-ui', `${state.typography.uiFontSize}px`);
+  root.style.setProperty('--font-editor', editorFontVal);
+  root.style.setProperty('--font-size-editor', `${state.typography.editorFontSize}px`);
+  root.style.setProperty('--line-height-editor', state.typography.editorLineHeight);
+}
+
+export function changeEditorFontSize(delta) {
+  const current = state.typography.editorFontSize || 18;
+  const next = Math.max(12, Math.min(32, current + delta));
+  applyTypography({ editorFontSize: next });
+}
+
+export function changeUiFontSize(delta) {
+  const current = state.typography.uiFontSize || 14;
+  const next = Math.max(11, Math.min(22, current + delta));
+  applyTypography({ uiFontSize: next });
+}
 
 // Editor Instances
 let primaryEditor = null;
@@ -85,6 +149,7 @@ if ('serviceWorker' in navigator) {
 
 window.addEventListener('DOMContentLoaded', async () => {
   applyTheme(state.theme);
+  applyTypography();
   setupTopBarEvents();
   setupBinderGlobalEvents();
   setupKeyboardShortcuts();
@@ -730,6 +795,27 @@ function setupTopBarEvents() {
     openCompileModal();
   });
 
+  // Typography & Appearance Modal
+  const typoBtn = document.getElementById('btn-typography-modal');
+  if (typoBtn) {
+    typoBtn.addEventListener('click', () => {
+      openTypographyModal();
+    });
+  }
+
+  // Quick Font Size Buttons in Toolbars
+  const decPrimary = document.getElementById('btn-quick-font-dec-primary');
+  if (decPrimary) decPrimary.addEventListener('click', () => changeEditorFontSize(-1));
+
+  const incPrimary = document.getElementById('btn-quick-font-inc-primary');
+  if (incPrimary) incPrimary.addEventListener('click', () => changeEditorFontSize(1));
+
+  const decSecondary = document.getElementById('btn-quick-font-dec-secondary');
+  if (decSecondary) decSecondary.addEventListener('click', () => changeEditorFontSize(-1));
+
+  const incSecondary = document.getElementById('btn-quick-font-inc-secondary');
+  if (incSecondary) incSecondary.addEventListener('click', () => changeEditorFontSize(1));
+
   // Theme Toggle
   document.getElementById('btn-theme-toggle').addEventListener('click', () => {
     const newTheme = state.theme === 'dark' ? 'light' : 'dark';
@@ -861,6 +947,12 @@ function setupKeyboardShortcuts() {
     } else if (modifier && (e.key === 'n' || e.key === 'N') && !e.shiftKey) {
       e.preventDefault();
       document.getElementById('btn-add-page').click();
+    } else if (modifier && (e.key === '=' || e.key === '+')) {
+      e.preventDefault();
+      changeEditorFontSize(1);
+    } else if (modifier && (e.key === '-' || e.key === '_')) {
+      e.preventDefault();
+      changeEditorFontSize(-1);
     }
   });
 }
@@ -1337,4 +1429,228 @@ function openCompileModal() {
       onClick: closeModal
     }
   ]);
+}
+
+// 5. Typography & Interface Appearance Modal
+function openTypographyModal() {
+  const t = state.typography || typographyDefaults;
+
+  const uiFonts = [
+    { key: 'system', name: 'System Sans', sample: 'Aa', font: FONT_MAP.ui.system },
+    { key: 'inter', name: 'Modern Clean', sample: 'Aa', font: FONT_MAP.ui.inter },
+    { key: 'humanist', name: 'Humanist', sample: 'Aa', font: FONT_MAP.ui.humanist },
+    { key: 'mono', name: 'Monospace', sample: 'Aa', font: FONT_MAP.ui.mono }
+  ];
+
+  const editorFonts = [
+    { key: 'serif', name: 'Book Serif', sample: 'Gg', font: FONT_MAP.editor.serif },
+    { key: 'sans', name: 'Modern Sans', sample: 'Gg', font: FONT_MAP.editor.sans },
+    { key: 'mono', name: 'Typewriter', sample: 'Gg', font: FONT_MAP.editor.mono },
+    { key: 'dyslexic', name: 'High Legibility', sample: 'Gg', font: FONT_MAP.editor.dyslexic }
+  ];
+
+  let uiFontChips = '<div class="font-choice-grid">';
+  uiFonts.forEach(f => {
+    const isActive = t.uiFont === f.key;
+    uiFontChips += `
+      <div class="font-choice-chip ${isActive ? 'active' : ''}" data-ui-font="${f.key}">
+        <span class="font-chip-sample" style="font-family: ${f.font};">${f.sample}</span>
+        <span class="font-chip-label">${f.name}</span>
+      </div>
+    `;
+  });
+  uiFontChips += '</div>';
+
+  let editorFontChips = '<div class="font-choice-grid">';
+  editorFonts.forEach(f => {
+    const isActive = t.editorFont === f.key;
+    editorFontChips += `
+      <div class="font-choice-chip ${isActive ? 'active' : ''}" data-editor-font="${f.key}">
+        <span class="font-chip-sample" style="font-family: ${f.font}; font-size: 1.4rem;">${f.sample}</span>
+        <span class="font-chip-label">${f.name}</span>
+      </div>
+    `;
+  });
+  editorFontChips += '</div>';
+
+  const bodyHtml = `
+    <div>
+      <!-- Interface Typography -->
+      <div class="form-group">
+        <label>Interface (UI) Font</label>
+        <p class="form-help" style="margin-bottom: 6px;">Controls menus, binder sidebar, toolbars, and buttons.</p>
+        ${uiFontChips}
+      </div>
+
+      <div class="form-group">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+          <label style="margin: 0;">Interface Font Size / Scale</label>
+          <span class="slider-val-badge" id="val-ui-size">${t.uiFontSize} px</span>
+        </div>
+        <div class="slider-row">
+          <button class="icon-btn" id="btn-ui-dec" style="font-weight: 700;">A−</button>
+          <input type="range" id="slider-ui-size" min="11" max="20" step="1" value="${t.uiFontSize}" />
+          <button class="icon-btn" id="btn-ui-inc" style="font-weight: 700;">A+</button>
+        </div>
+      </div>
+
+      <hr style="border: 0; border-top: 1px solid var(--border-color); margin: 20px 0;">
+
+      <!-- Manuscript Writing Typography -->
+      <div class="form-group">
+        <label>Manuscript Writing Font</label>
+        <p class="form-help" style="margin-bottom: 6px;">Controls editor and continuous scroll (Scrivenings) canvases.</p>
+        ${editorFontChips}
+      </div>
+
+      <div class="form-group">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+          <label style="margin: 0;">Manuscript Font Size</label>
+          <span class="slider-val-badge" id="val-editor-size">${t.editorFontSize} px</span>
+        </div>
+        <div class="slider-row">
+          <button class="icon-btn" id="btn-ed-dec" style="font-weight: 700;">A−</button>
+          <input type="range" id="slider-editor-size" min="13" max="30" step="1" value="${t.editorFontSize}" />
+          <button class="icon-btn" id="btn-ed-inc" style="font-weight: 700;">A+</button>
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label>Line Spacing</label>
+        <div style="display: flex; gap: 8px; margin-top: 6px;">
+          <button class="nav-btn ${t.editorLineHeight == 1.5 ? 'primary' : ''}" data-line-height="1.5">Compact (1.5)</button>
+          <button class="nav-btn ${t.editorLineHeight == 1.8 ? 'primary' : ''}" data-line-height="1.8">Standard (1.8)</button>
+          <button class="nav-btn ${t.editorLineHeight == 2.1 ? 'primary' : ''}" data-line-height="2.1">Relaxed (2.1)</button>
+        </div>
+      </div>
+
+      <!-- Live Interactive Preview -->
+      <div class="typography-preview-card">
+        <div class="typography-preview-title">Live Preview</div>
+        <div class="typography-preview-sample" id="modal-live-preview">
+          The bells of St. Jude’s rang across London. Julian adjusted his woollen coat, gazing into the subterranean vaults with keen determination.
+        </div>
+      </div>
+    </div>
+  `;
+
+  renderModal('Typography & Interface Appearance', bodyHtml, [
+    {
+      label: 'Reset to Defaults',
+      primary: false,
+      onClick: () => {
+        applyTypography(typographyDefaults);
+        openTypographyModal(); // re-render modal with defaults
+      }
+    },
+    {
+      label: 'Done',
+      primary: true,
+      onClick: closeModal
+    }
+  ]);
+
+  const updatePreview = () => {
+    const preview = document.getElementById('modal-live-preview');
+    if (preview) {
+      preview.style.fontFamily = FONT_MAP.editor[state.typography.editorFont] || FONT_MAP.editor.serif;
+      preview.style.fontSize = `${state.typography.editorFontSize}px`;
+      preview.style.lineHeight = state.typography.editorLineHeight;
+    }
+  };
+
+  // UI Font Selection
+  document.querySelectorAll('[data-ui-font]').forEach(chip => {
+    chip.addEventListener('click', () => {
+      document.querySelectorAll('[data-ui-font]').forEach(c => c.classList.remove('active'));
+      chip.classList.add('active');
+      const fontKey = chip.getAttribute('data-ui-font');
+      applyTypography({ uiFont: fontKey });
+    });
+  });
+
+  // UI Font Size Slider & Steppers
+  const uiSlider = document.getElementById('slider-ui-size');
+  const uiBadge = document.getElementById('val-ui-size');
+  uiSlider.addEventListener('input', (e) => {
+    const val = parseInt(e.target.value, 10);
+    uiBadge.textContent = `${val} px`;
+    applyTypography({ uiFontSize: val });
+  });
+
+  document.getElementById('btn-ui-dec').addEventListener('click', () => {
+    const cur = state.typography.uiFontSize;
+    if (cur > 11) {
+      const next = cur - 1;
+      uiSlider.value = next;
+      uiBadge.textContent = `${next} px`;
+      applyTypography({ uiFontSize: next });
+    }
+  });
+
+  document.getElementById('btn-ui-inc').addEventListener('click', () => {
+    const cur = state.typography.uiFontSize;
+    if (cur < 20) {
+      const next = cur + 1;
+      uiSlider.value = next;
+      uiBadge.textContent = `${next} px`;
+      applyTypography({ uiFontSize: next });
+    }
+  });
+
+  // Editor Font Selection
+  document.querySelectorAll('[data-editor-font]').forEach(chip => {
+    chip.addEventListener('click', () => {
+      document.querySelectorAll('[data-editor-font]').forEach(c => c.classList.remove('active'));
+      chip.classList.add('active');
+      const fontKey = chip.getAttribute('data-editor-font');
+      applyTypography({ editorFont: fontKey });
+      updatePreview();
+    });
+  });
+
+  // Editor Font Size Slider & Steppers
+  const edSlider = document.getElementById('slider-editor-size');
+  const edBadge = document.getElementById('val-editor-size');
+  edSlider.addEventListener('input', (e) => {
+    const val = parseInt(e.target.value, 10);
+    edBadge.textContent = `${val} px`;
+    applyTypography({ editorFontSize: val });
+    updatePreview();
+  });
+
+  document.getElementById('btn-ed-dec').addEventListener('click', () => {
+    const cur = state.typography.editorFontSize;
+    if (cur > 13) {
+      const next = cur - 1;
+      edSlider.value = next;
+      edBadge.textContent = `${next} px`;
+      applyTypography({ editorFontSize: next });
+      updatePreview();
+    }
+  });
+
+  document.getElementById('btn-ed-inc').addEventListener('click', () => {
+    const cur = state.typography.editorFontSize;
+    if (cur < 30) {
+      const next = cur + 1;
+      edSlider.value = next;
+      edBadge.textContent = `${next} px`;
+      applyTypography({ editorFontSize: next });
+      updatePreview();
+    }
+  });
+
+  // Line Height Buttons
+  document.querySelectorAll('[data-line-height]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('[data-line-height]').forEach(b => b.classList.remove('primary'));
+      btn.classList.add('primary');
+      const lh = parseFloat(btn.getAttribute('data-line-height'));
+      applyTypography({ editorLineHeight: lh });
+      updatePreview();
+    });
+  });
+
+  updatePreview();
 }

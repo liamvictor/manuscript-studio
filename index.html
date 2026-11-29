@@ -37,6 +37,10 @@
       </div>
 
       <div class="top-bar-right">
+        <button class="nav-btn" id="btn-typography-modal" title="Customise interface and editor typography (fonts, sizes)">
+          <span style="font-weight: 700; font-family: serif;">Aa</span>
+          <span>Typography</span>
+        </button>
         <button class="nav-btn" id="btn-import-modal" title="Import Markdown, Plain Text, or Scrivener projects">
           <span>📥</span>
           <span>Import</span>
@@ -144,6 +148,9 @@
             <button class="tool-btn" data-cmd="insertOrderedList" title="Numbered List">1. List</button>
             <button class="tool-btn" data-cmd="blockquote" title="Blockquote">” Quote</button>
             <button class="tool-btn" data-cmd="scene-divider" title="Scene Divider (***)">*** Divider</button>
+            <div class="tool-divider"></div>
+            <button class="tool-btn font-quick-btn" id="btn-quick-font-dec-primary" title="Decrease editor font size (Ctrl+-)" style="font-weight: 700;">A−</button>
+            <button class="tool-btn font-quick-btn" id="btn-quick-font-inc-primary" title="Increase editor font size (Ctrl++)" style="font-weight: 700;">A+</button>
           </div>
 
           <!-- Scrollable Canvas -->
@@ -176,6 +183,9 @@
             <button class="tool-btn" data-cmd="paragraph" title="Paragraph">¶</button>
             <button class="tool-btn" data-cmd="insertUnorderedList" title="Bullet List">• List</button>
             <button class="tool-btn" data-cmd="scene-divider" title="Scene Divider">***</button>
+            <div class="tool-divider"></div>
+            <button class="tool-btn font-quick-btn" id="btn-quick-font-dec-secondary" title="Decrease editor font size" style="font-weight: 700;">A−</button>
+            <button class="tool-btn font-quick-btn" id="btn-quick-font-inc-secondary" title="Increase editor font size" style="font-weight: 700;">A+</button>
           </div>
 
           <!-- Secondary Scrollable Canvas -->
