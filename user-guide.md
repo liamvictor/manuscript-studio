@@ -131,10 +131,12 @@ You can co-write or work with an editor using a **shared private GitHub reposito
 
 On desktop Chromium browsers (Chrome, Edge, Brave), you can also mirror your project directly to a local directory on disk (such as a local Git clone, Dropbox, Google Drive, OneDrive, or Syncthing folder):
 1. Click **Link Local Folder** in the top navigation bar.
-2. Select a local folder (such as an empty directory or a local Git repository).
-3. The studio automatically generates a numbered hierarchy:
+2. Select a local folder (either an empty directory or an existing Manuscript Studio folder / local Git repository).
+   * **Existing folders are protected:** If the selected folder already contains `Manuscript/`, `Reference/`, or `manuscript.json`, Manuscript Studio will **not** overwrite it automatically—instead it offers to **Pull from Disk** into your project first.
+3. The studio generates and reads a numbered hierarchy with a `manuscript.json` manifest (preserving exact folder titles and metadata):
    ```
    My-Novel/
+   ├── manuscript.json
    ├── Manuscript/
    │   ├── 01-part-one/
    │   │   ├── 01-chapter-one/
@@ -156,9 +158,10 @@ On desktop Chromium browsers (Chrome, Edge, Brave), you can also mirror your pro
 ## 6. Importing Existing Manuscripts
 
 Click **📥 Import** in the top bar to ingest existing work:
-1. **Markdown (`.md`) & Plain Text (`.txt`):** Automatically splits single files into chapters and scenes based on heading markers (`# Chapter`, `## Scene`) or scene divider asterisks (`***`).
-2. **Scrivener Projects (`.scriv`):** Select your `.scriv` project folder. The studio reads the internal `.scrivx` XML manifest, reconstructs the folder tree, and decodes the internal `.rtf` text files into clean Markdown.
-3. **Backup Restores (`.json`):** Restore an entire project archive in one step.
+1. **Manuscript Studio Folder (`Manuscript/` + `Reference/`):** Select any local Manuscript Studio directory (works in all desktop browsers, including Firefox and Safari). Imports `Manuscript/`, `Reference/`, YAML front matter, and `manuscript.json` into a new project without touching files on disk.
+2. **Markdown (`.md`) & Plain Text (`.txt`):** Automatically splits single files into chapters and scenes based on heading markers (`# Chapter`, `## Scene`) or scene divider asterisks (`***`).
+3. **Scrivener Projects (`.scriv`):** Select your `.scriv` project folder. The studio reads the internal `.scrivx` XML manifest, reconstructs the folder tree, and decodes the internal `.rtf` text files into clean Markdown.
+4. **Backup Restores (`.json`):** Restore a full project archive exported from **Manage Projects** in one step.
 
 ---
 

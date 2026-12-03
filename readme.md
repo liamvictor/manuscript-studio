@@ -21,8 +21,8 @@ A fast, lightweight, personal writing studio designed for long-form manuscripts,
 
 3. **Multi-Device Synchronisation & Backup**
    * **Direct GitHub Sync (PC & Mobile):** Push and pull clean numbered Markdown files directly with any private or shared GitHub repository from desktop or phone browsers—with atomic commits, conflict protection, and branch-based collaboration.
-   * **Desktop Local Folder Sync (File System Access API):** Mirrors your Navigator into clean numbered Markdown (`.md`) subdirectories (e.g. `Manuscript/01-chapter-one/01-opening-page.md`) for local Git or cloud-drive folders.
-   * **Manual Backup & Restore:** Portable one-click JSON backup export and import.
+   * **Desktop Local Folder Sync (File System Access API):** Mirrors your Navigator into clean numbered Markdown (`.md`) subdirectories with a `manuscript.json` manifest (e.g. `Manuscript/01-chapter-one/01-opening-page.md`) for local Git or cloud-drive folders, and safely offers to pull when linking an existing folder.
+   * **Folder Import & Manual Backup:** Import any local Manuscript Studio folder in any desktop browser via **📥 Import**, or export/restore one-click JSON project backups.
 
 4. **Writing & Editing**
    * Distraction-free WYSIWYG editor saving clean Markdown under the hood.
