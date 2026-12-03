@@ -54,6 +54,7 @@ import {
   parseMarkdownToTree,
   insertParsedTreeIntoProject,
   parseScrivenerFiles,
+  importManuscriptFolderAsProject,
   exportProjectToJson,
   importProjectFromJson
 } from './importer.js';
@@ -1673,14 +1674,22 @@ async function openFolderSyncModal() {
   renderModal('Git-Friendly Folder Synchronisation', bodyHtml, buttons);
 }
 
-// 3. Importer Modal (.md, .txt, .scriv, .json)
+// 3. Importer Modal (.md, .txt, Manuscript Folder, .scriv, .json)
 function openImportModal() {
   const bodyHtml = `
     <div style="font-size: 0.9rem; line-height: 1.6;">
-      <p>Import existing manuscripts or notes into <strong>${state.currentProject.title}</strong>.</p>
-      
+      <p>Import existing manuscripts or notes into <strong>${state.currentProject.title}</strong>, or import a whole folder as a new project.</p>
+
       <div style="margin: 16px 0;">
-        <label style="font-weight: 600; display: block; margin-bottom: 6px;">1. Import Markdown (.md) or Plain Text (.txt)</label>
+        <label style="font-weight: 600; display: block; margin-bottom: 6px;">1. Import Manuscript Studio Folder (<code>Manuscript/</code> + <code>Reference/</code>)</label>
+        <p style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 8px;">Select a local Manuscript Studio directory (works in all desktop browsers). Reads <code>Manuscript/</code>, <code>Reference/</code>, YAML front matter, and <code>manuscript.json</code> into a new project without modifying files on disk.</p>
+        <input type="file" id="import-file-folder" webkitdirectory directory multiple class="form-control" />
+      </div>
+
+      <hr style="border: 0; border-top: 1px solid var(--border-color); margin: 20px 0;">
+
+      <div style="margin: 16px 0;">
+        <label style="font-weight: 600; display: block; margin-bottom: 6px;">2. Import Markdown (.md) or Plain Text (.txt)</label>
         <p style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 8px;">Single files are automatically split into Chapters and Scenes using headings (<code>#</code>, <code>##</code>) or scene separators.</p>
         <input type="file" id="import-file-md" accept=".md,.txt,.markdown" class="form-control" />
       </div>
@@ -1688,7 +1697,7 @@ function openImportModal() {
       <hr style="border: 0; border-top: 1px solid var(--border-color); margin: 20px 0;">
 
       <div style="margin: 16px 0;">
-        <label style="font-weight: 600; display: block; margin-bottom: 6px;">2. Import Scrivener Project (.scriv)</label>
+        <label style="font-weight: 600; display: block; margin-bottom: 6px;">3. Import Scrivener Project (.scriv)</label>
         <p style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 8px;">Select your <code>.scriv</code> project directory. The binder tree and content files will be parsed into Markdown.</p>
         <input type="file" id="import-file-scriv" webkitdirectory directory multiple class="form-control" />
       </div>
@@ -1696,7 +1705,8 @@ function openImportModal() {
       <hr style="border: 0; border-top: 1px solid var(--border-color); margin: 20px 0;">
 
       <div style="margin: 16px 0;">
-        <label style="font-weight: 600; display: block; margin-bottom: 6px;">3. Restore from Backup (.json)</label>
+        <label style="font-weight: 600; display: block; margin-bottom: 6px;">4. Restore from Backup (.json)</label>
+        <p style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 8px;">Restores a full project archive exported from Manage Projects (not a folder's <code>manuscript.json</code> manifest).</p>
         <input type="file" id="import-file-json" accept=".json" class="form-control" />
       </div>
     </div>
@@ -1710,7 +1720,28 @@ function openImportModal() {
     }
   ]);
 
-  // 1. Markdown import listener
+  // 1. Manuscript Studio Folder listener
+  const folderInput = document.getElementById('import-file-folder');
+  folderInput.addEventListener('change', async (e) => {
+    const files = Array.from(e.target.files);
+    if (files.length === 0) return;
+
+    const fileMap = new Map();
+    for (const file of files) {
+      fileMap.set(file.webkitRelativePath || file.name, file);
+    }
+
+    try {
+      const result = await importManuscriptFolderAsProject(fileMap);
+      closeModal();
+      await loadProject(result.project.id);
+      alert(`Successfully imported "${result.project.title}" (${result.fileCount} file${result.fileCount === 1 ? '' : 's'}).`);
+    } catch (err) {
+      alert(`Folder import failed: ${err.message}`);
+    }
+  });
+
+  // 2. Markdown import listener
   const mdInput = document.getElementById('import-file-md');
   mdInput.addEventListener('change', async (e) => {
     const file = e.target.files[0];
@@ -1725,7 +1756,7 @@ function openImportModal() {
     triggerAutoGitSync();
   });
 
-  // 2. Scrivener directory listener
+  // 3. Scrivener directory listener
   const scrivInput = document.getElementById('import-file-scriv');
   scrivInput.addEventListener('change', async (e) => {
     const files = Array.from(e.target.files);
@@ -1755,7 +1786,7 @@ function openImportModal() {
     }
   });
 
-  // 3. JSON Backup restore listener
+  // 4. JSON Backup restore listener
   const jsonInput = document.getElementById('import-file-json');
   jsonInput.addEventListener('change', async (e) => {
     const file = e.target.files[0];

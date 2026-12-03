@@ -1,9 +1,10 @@
 /**
  * importer.js - File and Manuscript Importers
- * Supports Markdown (.md), Plain Text (.txt), Scrivener Projects (.scriv), and JSON Backup archives.
+ * Supports Markdown (.md), Plain Text (.txt), Manuscript Studio Folders, Scrivener Projects (.scriv), and JSON Backup archives.
  */
 
 import { createProject, createItem, saveItem } from './db.js';
+import { buildTreesFromRemoteFiles, prettifySegmentTitle } from './github-sync.js';
 
 // -------------------------------------------------------------
 // Markdown / Plain Text Split Importer
@@ -131,8 +132,14 @@ export async function insertParsedTreeIntoProject(projectId, rootType, parentId,
       type: node.type,
       title: node.title,
       content: node.content || '',
+      synopsis: node.synopsis || '',
       sortOrder: idx
     });
+
+    if (node.status && node.status !== 'Draft') {
+      created.status = node.status;
+      await saveItem(created);
+    }
 
     if (node.children && node.children.length > 0) {
       await insertParsedTreeIntoProject(projectId, rootType, created.id, node.children);
@@ -309,6 +316,145 @@ async function findScrivenerContent(id, fileMap) {
   return '';
 }
 
+// -------------------------------------------------------------
+// Manuscript Studio Folder Importer (Manuscript/, Reference/, manuscript.json)
+// -------------------------------------------------------------
+
+async function readFileMapValue(fileOrText) {
+  if (typeof fileOrText === 'string') return fileOrText;
+  if (fileOrText && typeof fileOrText.text === 'function') {
+    return await fileOrText.text();
+  }
+  return '';
+}
+
+/**
+ * Parses a Manuscript Studio folder structure (Map of relative paths -> File or string).
+ * Works with webkitdirectory uploads (e.g. "croneri-services/Manuscript/...") as well as
+ * root-relative paths ("Manuscript/..."). Honours manuscript.json folder titles & metadata.
+ */
+export async function parseManuscriptFolderFiles(fileMap) {
+  const normalisedEntries = [];
+  for (const [rawPath, fileObj] of fileMap.entries()) {
+    const cleanPath = String(rawPath || '')
+      .replace(/\\/g, '/')
+      .replace(/^\.\/+/, '')
+      .replace(/^\/+/, '');
+    if (!cleanPath) continue;
+    normalisedEntries.push({ path: cleanPath, fileObj });
+  }
+
+  // Locate the shallowest base prefix containing Manuscript/, Reference/, Research/, or manuscript.json
+  let basePrefix = null;
+  let bestDepth = Infinity;
+
+  for (const { path } of normalisedEntries) {
+    const parts = path.split('/');
+    for (let i = 0; i < parts.length; i++) {
+      const seg = parts[i];
+      const isRootMarker =
+        (seg === 'Manuscript' && i < parts.length - 1) ||
+        (seg === 'Reference' && i < parts.length - 1) ||
+        (seg === 'Research' && i < parts.length - 1) ||
+        (seg === 'manuscript.json' && i === parts.length - 1);
+
+      if (isRootMarker && i < bestDepth) {
+        bestDepth = i;
+        basePrefix = i > 0 ? parts.slice(0, i).join('/') + '/' : '';
+      }
+    }
+  }
+
+  if (basePrefix === null) {
+    throw new Error('Selected folder does not contain a Manuscript/ or Reference/ directory.');
+  }
+
+  let manifest = null;
+  const mdEntries = [];
+
+  for (const { path, fileObj } of normalisedEntries) {
+    if (basePrefix && !path.startsWith(basePrefix)) continue;
+    const relPath = basePrefix ? path.slice(basePrefix.length) : path;
+    const segments = relPath.split('/');
+
+    // Ignore hidden files and hidden directories (e.g. .git, .DS_Store)
+    if (segments.some(s => s.startsWith('.'))) continue;
+
+    if (relPath === 'manuscript.json') {
+      try {
+        const rawJson = await readFileMapValue(fileObj);
+        const parsed = JSON.parse(rawJson);
+        if (parsed && typeof parsed === 'object') {
+          manifest = parsed;
+        }
+      } catch (e) {
+        console.warn('Could not parse manuscript.json during folder import:', e);
+      }
+      continue;
+    }
+
+    const top = segments[0];
+    const fileName = segments[segments.length - 1];
+    if (
+      segments.length >= 2 &&
+      (top === 'Manuscript' || top === 'Reference' || top === 'Research') &&
+      fileName.toLowerCase().endsWith('.md') &&
+      fileName.toLowerCase() !== 'readme.md'
+    ) {
+      const normalisedRelPath = top === 'Research'
+        ? `Reference/${segments.slice(1).join('/')}`
+        : relPath;
+      const content = await readFileMapValue(fileObj);
+      mdEntries.push({ relPath: normalisedRelPath, content });
+    }
+  }
+
+  if (mdEntries.length === 0) {
+    throw new Error('No Markdown (.md) files were found under Manuscript/ or Reference/ in the selected folder.');
+  }
+
+  const trees = buildTreesFromRemoteFiles(mdEntries, manifest);
+  const folderName = basePrefix
+    ? basePrefix.replace(/\/+$/, '').split('/').pop()
+    : 'Imported Folder';
+
+  return {
+    title: manifest?.title || prettifySegmentTitle(folderName),
+    author: manifest?.author || 'Author',
+    settings: manifest?.settings || {},
+    manuscriptItems: trees.manuscript,
+    referenceItems: trees.reference,
+    fileCount: mdEntries.length,
+    manifestApplied: Boolean(manifest)
+  };
+}
+
+/**
+ * Create a new project in IndexedDB from a Manuscript Studio folder Map
+ */
+export async function importManuscriptFolderAsProject(fileMap) {
+  const parsed = await parseManuscriptFolderFiles(fileMap);
+
+  const newProj = await createProject({
+    title: parsed.title,
+    author: parsed.author,
+    settings: parsed.settings
+  });
+
+  if (parsed.manuscriptItems.length > 0) {
+    await insertParsedTreeIntoProject(newProj.id, 'manuscript', null, parsed.manuscriptItems);
+  }
+  if (parsed.referenceItems.length > 0) {
+    await insertParsedTreeIntoProject(newProj.id, 'reference', null, parsed.referenceItems);
+  }
+
+  return {
+    project: newProj,
+    fileCount: parsed.fileCount,
+    manifestApplied: parsed.manifestApplied
+  };
+}
+
 /**
  * Import full JSON project backup
  */
@@ -338,6 +484,9 @@ export async function exportProjectToJson(projectId) {
 export async function importProjectFromJson(jsonString) {
   const data = JSON.parse(jsonString);
   if (!data.project || !data.items) {
+    if (data && typeof data === 'object' && data.formatVersion && data.folders) {
+      throw new Error('This is a manuscript.json folder manifest, not a full JSON backup archive. Use "Import Manuscript Studio Folder" above and select the whole project folder (or use Link Local Folder → Pull from Disk).');
+    }
     throw new Error('Invalid project backup file format.');
   }
 

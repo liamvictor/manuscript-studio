@@ -5,7 +5,7 @@
 import assert from 'node:assert';
 import fs from 'node:fs';
 import { markdownToHtml, calculateWordCount, calculateStats, sanitizeUrl, normaliseInputUrl, renderDocMarkdown } from './editor.js';
-import { rtfToMarkdown, parseMarkdownToTree } from './importer.js';
+import { rtfToMarkdown, parseMarkdownToTree, parseManuscriptFolderFiles, importProjectFromJson } from './importer.js';
 import {
   slugify,
   formatDiskFrontMatter,
@@ -264,6 +264,48 @@ assert.strictEqual(pulledFromDisk.manuscript[0].children[0].children[0].synopsis
 assert.strictEqual(pulledFromDisk.reference[0].title, 'Outline & Tracker');
 assert.strictEqual(pulledFromDisk.fileCount, 2);
 console.log('✓ Local Folder Sync (manifest, inspection & round-trip) tests passed');
+
+// 7c. Local Manuscript Studio Folder importer tests
+const folderUploadMap = new Map([
+  ['croneri-services/README.md', '# Ignored readme'],
+  ['croneri-services/.git/HEAD', 'ref: refs/heads/main'],
+  ['croneri-services/manuscript.json', JSON.stringify({
+    formatVersion: 1,
+    title: 'Croner-i Product & Service Library',
+    author: 'Croner-i',
+    settings: { target_words: 50000 },
+    folders: {
+      'Manuscript/01-tax': 'Tax',
+      'Manuscript/01-tax/01-tax-audit-and-accounting': 'Tax, Audit & Accounting',
+      'Manuscript/02-compliance': 'Compliance',
+      'Manuscript/02-compliance/03-cqc-care-pro': 'CQC Care Pro',
+      'Reference/01-outline': 'Outline & Tracker'
+    }
+  })],
+  ['croneri-services/Manuscript/01-tax/01-tax-audit-and-accounting/01-short-text.md', '---\ntitle: "Short Text"\nstatus: "Draft"\nsynopsis: "Elevator pitch"\n---\n# Short Copy\n\nBody text.'],
+  ['croneri-services/Manuscript/02-compliance/03-cqc-care-pro/01-short-text.md', '---\ntitle: "Short Text"\nstatus: "Final"\n---\n# CQC Copy'],
+  ['croneri-services/Reference/01-outline/01-tracker.md', '# Tracker\n\nAll services.']
+]);
+
+const parsedFolder = await parseManuscriptFolderFiles(folderUploadMap);
+assert.strictEqual(parsedFolder.title, 'Croner-i Product & Service Library');
+assert.strictEqual(parsedFolder.author, 'Croner-i');
+assert.strictEqual(parsedFolder.fileCount, 3);
+assert.strictEqual(parsedFolder.manifestApplied, true);
+assert.strictEqual(parsedFolder.manuscriptItems.length, 2);
+assert.strictEqual(parsedFolder.manuscriptItems[0].title, 'Tax');
+assert.strictEqual(parsedFolder.manuscriptItems[0].children[0].title, 'Tax, Audit & Accounting');
+assert.strictEqual(parsedFolder.manuscriptItems[0].children[0].children[0].synopsis, 'Elevator pitch');
+assert.strictEqual(parsedFolder.manuscriptItems[1].children[0].title, 'CQC Care Pro');
+assert.strictEqual(parsedFolder.manuscriptItems[1].children[0].children[0].status, 'Final');
+assert.strictEqual(parsedFolder.referenceItems[0].title, 'Outline & Tracker');
+
+await assert.rejects(
+  () => importProjectFromJson(folderUploadMap.get('croneri-services/manuscript.json')),
+  /folder manifest/i,
+  'Passing manuscript.json to JSON backup restore should give a helpful manifest hint'
+);
+console.log('✓ Manuscript Studio Folder importer tests passed');
 
 // 8. Bundled Markdown documentation renderer tests
 for (const docFile of ['user-guide.md', 'sync-architecture.md', 'readme.md']) {
