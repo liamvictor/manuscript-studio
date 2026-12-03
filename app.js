@@ -8,6 +8,7 @@ import {
   getAllProjects,
   getProject,
   createProject,
+  updateProject,
   deleteProject,
   getItemsByProject,
   getItem,
@@ -67,7 +68,7 @@ import {
 } from './compiler.js';
 
 // Application Version (displayed in the top navigation bar)
-export const APP_VERSION = '1.3.0';
+export const APP_VERSION = '1.3.1';
 
 // Application State
 const state = {
@@ -1152,8 +1153,86 @@ function closeModal() {
 }
 
 // 1. Project Management Modal
+async function openRenameProjectModal(projectId) {
+  const proj = await getProject(projectId);
+  if (!proj) return;
+
+  const safeVal = (s = '') => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const bodyHtml = `
+    <div style="font-size: 0.9rem;">
+      <div class="form-group">
+        <label for="rename-project-title-input">Project Title</label>
+        <input type="text" id="rename-project-title-input" class="form-control" value="${safeVal(proj.title)}" placeholder="Project title" />
+      </div>
+      <div class="form-group">
+        <label for="rename-project-author-input">Author</label>
+        <input type="text" id="rename-project-author-input" class="form-control" value="${safeVal(proj.author || '')}" placeholder="Author name" />
+      </div>
+    </div>
+  `;
+
+  const saveRename = async () => {
+    const titleInput = document.getElementById('rename-project-title-input');
+    const authorInput = document.getElementById('rename-project-author-input');
+    const newTitle = titleInput.value.trim();
+    if (!newTitle) {
+      titleInput.focus();
+      return;
+    }
+    const newAuthor = authorInput.value.trim() || 'Author';
+    const updated = await updateProject({
+      ...proj,
+      title: newTitle,
+      author: newAuthor
+    });
+
+    if (state.currentProject && state.currentProject.id === updated.id) {
+      state.currentProject = updated;
+      document.getElementById('active-project-title').textContent = updated.title;
+      triggerAutoGitSync();
+    }
+
+    openProjectModal();
+  };
+
+  renderModal('Rename Project', bodyHtml, [
+    {
+      label: 'Back',
+      primary: false,
+      onClick: () => openProjectModal()
+    },
+    {
+      label: 'Save Changes',
+      primary: true,
+      onClick: saveRename
+    }
+  ]);
+
+  const titleInput = document.getElementById('rename-project-title-input');
+  const authorInput = document.getElementById('rename-project-author-input');
+  if (titleInput) {
+    titleInput.focus();
+    titleInput.select();
+    titleInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        saveRename();
+      }
+    });
+  }
+  if (authorInput) {
+    authorInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        saveRename();
+      }
+    });
+  }
+}
+
 async function openProjectModal() {
   const projects = await getAllProjects();
+  const safeHtml = (s = '') => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   let listHtml = '<div style="margin-bottom: 20px;"><h4>Your Projects</h4><ul style="list-style: none; margin-top: 8px;">';
 
   projects.forEach(p => {
@@ -1161,12 +1240,13 @@ async function openProjectModal() {
     listHtml += `
       <li style="display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; background: var(--bg-primary); border: 1px solid var(--border-color); border-radius: 6px; margin-bottom: 6px;">
         <div>
-          <strong>${p.title}</strong>
+          <strong>${safeHtml(p.title)}</strong>
           <span style="font-size: 0.75rem; color: var(--text-muted); margin-left: 8px;">${new Date(p.updated_at).toLocaleDateString('en-GB')}</span>
           ${isActive ? '<span class="status-badge saved" style="margin-left: 6px;">Active</span>' : ''}
         </div>
         <div style="display: flex; gap: 6px;">
           ${!isActive ? `<button class="nav-btn" data-switch-id="${p.id}">Switch</button>` : ''}
+          <button class="icon-btn" data-rename-id="${p.id}" title="Rename project / edit author">✏️</button>
           <button class="icon-btn" data-export-id="${p.id}" title="Export JSON backup">💾</button>
           ${projects.length > 1 ? `<button class="icon-btn" data-del-id="${p.id}" title="Delete project">🗑️</button>` : ''}
         </div>
@@ -1240,6 +1320,13 @@ async function openProjectModal() {
       const pid = btn.getAttribute('data-switch-id');
       closeModal();
       await loadProject(pid);
+    });
+  });
+
+  document.querySelectorAll('[data-rename-id]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const pid = btn.getAttribute('data-rename-id');
+      openRenameProjectModal(pid);
     });
   });
 
