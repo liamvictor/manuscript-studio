@@ -11,6 +11,12 @@ Manuscript Studio is designed to keep you focused on writing while giving you co
 * **No Word Count Limits:** Unlike applications that rely on `localStorage` (capped at 5 MB), IndexedDB supports large multi-volume manuscripts exceeding 100,000+ words without slowdown.
 * **Plain Markdown Under the Hood:** The distraction-free WYSIWYG editor stores your prose as clean, standard Markdown. Your files remain universally readable in any text editor.
 
+### How Much Space Does a 300-Page Novel Take?
+A typical 300-page novel (**75,000–90,000 words**) is very lightweight across every layer:
+* **Browser Database (IndexedDB):** **Under 1 MB** (roughly 450–550 KB of plain Markdown text plus outlines and metadata). Browsers typically allow gigabytes of IndexedDB storage per site, so you can comfortably store hundreds of books locally.
+* **Browser Performance:** Individual chapters and pages (~1,500–4,000 words) edit instantaneously with debounced auto-save (600 ms). On mobile phones, editing by chapter or part keeps the layout fastest; on desktop, even opening the entire book in Continuous View uses only a few megabytes of RAM.
+* **GitHub Repository:** Compressed by Git, a 300-page novel starts at around **200–250 KB** and typically stays under **2–10 MB** even after 500+ revision commits—a tiny fraction of GitHub's ~1 GB recommended repository size. *(See [sync-architecture.md](sync-architecture.md) for the full breakdown.)*
+
 ---
 
 ## 2. The Navigator & Project Structure
@@ -80,9 +86,50 @@ Personalise the visual environment to match your reading preferences:
 
 ---
 
-## 5. Git-Friendly Local Folder Synchronisation
+## 5. Multi-Device Sync, GitHub Sync & Collaboration
 
-On supported browsers (Chrome, Edge, Chromium, Brave), you can mirror your project directly to a local directory on disk:
+Manuscript Studio keeps a fast offline copy of your project in your browser's IndexedDB database, and gives you two ways to synchronise across devices: **Direct GitHub Sync** (works on PC, Mac, Linux, iPhone, and Android) and **Local Folder Sync** (desktop Chromium browsers).
+
+> For a full technical comparison of all current and planned storage/sync options, see [sync-architecture.md](sync-architecture.md).
+
+### Option A: Direct GitHub Sync (PC ↔ PC and PC ↔ Phone)
+
+Direct GitHub Sync lets you write on your computer, push a clean Git commit, and pick up right where you left off on your phone or second computer—no backend server required.
+
+#### One-Time Setup
+1. Create a **private repository** on GitHub (for example, `your-username/my-novel`).
+2. Create a **Fine-Grained Personal Access Token** on GitHub:
+   * Go to **GitHub Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**.
+   * Under **Repository access**, choose **Only select repositories** and pick your book's repository.
+   * Under **Repository permissions**, set **Contents** to **Read and write**.
+   * Generate and copy the token.
+3. In Manuscript Studio, click **☁️ GitHub Sync** in the top bar.
+4. Enter your repository (`your-username/my-novel`), branch (`main`), optional subfolder (useful if storing several books in one repo), and paste your token.
+5. Click **🔍 Test Connection**, then **Save Settings**.
+
+#### Daily Multi-Device Workflow (PC ↔ Phone)
+* **Before you start writing on a device:** Open **☁️ GitHub Sync** and click **⬇️ Pull from GitHub** to fetch the latest version.
+* **When you finish a session:** Open **☁️ GitHub Sync**, enter an optional commit message (e.g. *"Draft Chapter 3"*), and click **⬆️ Push to GitHub** (or tick **Auto-push** to push automatically 4 seconds after edits).
+* **Conflict Protection:** If you forgot to pull and another device has pushed newer commits, Manuscript Studio detects the newer commit SHA and warns you instead of silently overwriting remote work.
+* **Token Privacy:** Your token is stored only in that browser's local IndexedDB and is never written to GitHub or included in JSON backups.
+
+### Collaborating with Other Writers via GitHub
+
+You can co-write or work with an editor using a **shared private GitHub repository**:
+
+1. Invite your co-author or editor to the private repository on GitHub (**Repository Settings → Collaborators**).
+2. Each writer creates their own fine-grained Personal Access Token for that repository and connects Manuscript Studio on their own computer or phone.
+3. **Recommended Branch & Pull Request Workflow:**
+   * Keep the approved manuscript on `main`.
+   * Have each collaborator enter their own branch name in **☁️ GitHub Sync** (for example, `sam-edits` or `chapter-5-draft`). If the branch does not exist yet, Manuscript Studio creates it from `main` on the first push.
+   * Collaborators push their edits to their branch and open a **Pull Request** on GitHub.
+   * Because every page is stored as a clean numbered Markdown file, GitHub displays clear line-by-line prose diffs where you can comment on individual sentences before merging into `main`.
+   * Once merged, every writer switches to `main` and clicks **⬇️ Pull from GitHub**.
+4. **Taking Turns on `main`:** For two people working sequentially, both can use `main` directly—just **Pull** before starting and **Push** when finished. Conflict detection protects against accidental overwrites.
+
+### Option B: Desktop Local Folder Synchronisation
+
+On desktop Chromium browsers (Chrome, Edge, Brave), you can also mirror your project directly to a local directory on disk (such as a local Git clone, Dropbox, Google Drive, OneDrive, or Syncthing folder):
 1. Click **Link Local Folder** in the top navigation bar.
 2. Select a local folder (such as an empty directory or a local Git repository).
 3. The studio automatically generates a numbered hierarchy:

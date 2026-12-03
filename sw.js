@@ -2,7 +2,7 @@
  * sw.js - Service Worker for offline PWA operation
  */
 
-const CACHE_NAME = 'manuscript-studio-v2';
+const CACHE_NAME = 'manuscript-studio-v5';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
@@ -11,10 +11,14 @@ const ASSETS_TO_CACHE = [
   './db.js',
   './editor.js',
   './fs-sync.js',
+  './github-sync.js',
   './importer.js',
   './compiler.js',
   './manifest.json',
-  './icon.svg'
+  './icon.svg',
+  './user-guide.md',
+  './sync-architecture.md',
+  './readme.md'
 ];
 
 self.addEventListener('install', (event) => {

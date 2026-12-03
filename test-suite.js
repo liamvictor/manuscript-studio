@@ -3,9 +3,19 @@
  */
 
 import assert from 'node:assert';
-import { markdownToHtml, htmlToMarkdown, calculateWordCount, calculateStats, sanitizeUrl, normaliseInputUrl } from './editor.js';
+import fs from 'node:fs';
+import { markdownToHtml, htmlToMarkdown, calculateWordCount, calculateStats, sanitizeUrl, normaliseInputUrl, renderDocMarkdown } from './editor.js';
 import { rtfToMarkdown, parseMarkdownToTree } from './importer.js';
 import { slugify } from './fs-sync.js';
+import {
+  parseRepoInput,
+  normaliseBasePath,
+  formatFrontMatter,
+  parseFrontMatter,
+  buildProjectFileMap,
+  isManagedRepoPath,
+  buildTreesFromRemoteFiles
+} from './github-sync.js';
 import { compileManuscript } from './compiler.js';
 
 console.log('--- Running Manuscript Studio Unit Tests ---');
@@ -98,4 +108,63 @@ assert(compiledHtml.includes('<h1 class="book-title">The Shadow of St. Jude’s<
 assert(compiledHtml.includes('Julian looked down.'), 'HTML scene text missing');
 
 console.log('✓ Compiler tests passed');
+
+// 7. Direct GitHub Sync tests
+assert.deepStrictEqual(parseRepoInput('alice/my-novel'), { owner: 'alice', repo: 'my-novel' });
+assert.deepStrictEqual(parseRepoInput('https://github.com/alice/my-novel.git'), { owner: 'alice', repo: 'my-novel' });
+assert.strictEqual(parseRepoInput('not-a-repo'), null);
+assert.strictEqual(normaliseBasePath('/books/novel-1/'), 'books/novel-1');
+
+const fmRaw = formatFrontMatter({ title: 'Page 1: "Intro"', status: 'Draft', synopsis: 'Opening', content: '# Hello\n\nBody text.' });
+const fmParsed = parseFrontMatter(fmRaw, 'Fallback');
+assert.strictEqual(fmParsed.title, 'Page 1: "Intro"');
+assert.strictEqual(fmParsed.status, 'Draft');
+assert.strictEqual(fmParsed.synopsis, 'Opening');
+assert.strictEqual(fmParsed.content, '# Hello\n\nBody text.');
+
+const ghProject = { id: 'p1', title: 'Test Book', author: 'L. Author', settings: {} };
+const ghItems = [
+  { id: 'f1', parent_id: null, root_type: 'manuscript', type: 'folder', title: 'Chapter 1: Dawn', sort_order: 0 },
+  { id: 'd1', parent_id: 'f1', root_type: 'manuscript', type: 'document', title: 'Page 1: Opening', content: 'Lorem ipsum.', synopsis: 'Start', status: 'Draft', sort_order: 0 },
+  { id: 'r1', parent_id: null, root_type: 'reference', type: 'folder', title: 'Outline', sort_order: 0 },
+  { id: 'rd1', parent_id: 'r1', root_type: 'reference', type: 'document', title: 'Master Outline', content: '- Beat 1', sort_order: 0 },
+  { id: 'x1', parent_id: null, root_type: 'rubbish', type: 'document', title: 'Discarded', content: 'Ignore me', sort_order: 0 }
+];
+const fileMap = buildProjectFileMap(ghProject, ghItems, 'books/book-1');
+assert(fileMap.has('books/book-1/Manuscript/01-chapter-1-dawn/01-page-1-opening.md'), 'Manuscript file missing');
+assert(fileMap.has('books/book-1/Reference/01-outline/01-master-outline.md'), 'Reference file missing');
+assert(fileMap.has('books/book-1/manuscript.json'), 'Manifest missing');
+assert(!Array.from(fileMap.keys()).some(k => k.includes('discarded')), 'Rubbish item must not be synced to GitHub');
+assert.strictEqual(isManagedRepoPath('books/book-1/Manuscript/01-chapter-1-dawn/01-page-1-opening.md', 'books/book-1'), true);
+assert.strictEqual(isManagedRepoPath('.gitignore', 'books/book-1'), false);
+assert.strictEqual(isManagedRepoPath('books/other-book/README.md', 'books/book-1'), false);
+
+const manifestObj = JSON.parse(fileMap.get('books/book-1/manuscript.json'));
+const remoteEntries = Array.from(fileMap.entries())
+  .filter(([p]) => p.endsWith('.md') && !p.endsWith('README.md'))
+  .map(([p, content]) => ({ relPath: p.slice('books/book-1/'.length), content }));
+const rebuilt = buildTreesFromRemoteFiles(remoteEntries, manifestObj);
+assert.strictEqual(rebuilt.manuscript.length, 1);
+assert.strictEqual(rebuilt.manuscript[0].title, 'Chapter 1: Dawn');
+assert.strictEqual(rebuilt.manuscript[0].children[0].title, 'Page 1: Opening');
+assert.strictEqual(rebuilt.manuscript[0].children[0].content, 'Lorem ipsum.');
+assert.strictEqual(rebuilt.reference.length, 1);
+assert.strictEqual(rebuilt.reference[0].title, 'Outline');
+assert.strictEqual(rebuilt.reference[0].children[0].title, 'Master Outline');
+console.log('✓ Direct GitHub Sync tests passed');
+
+// 8. Bundled Markdown documentation renderer tests
+for (const docFile of ['user-guide.md', 'sync-architecture.md', 'readme.md']) {
+  const rawDoc = fs.readFileSync(new URL(`./${docFile}`, import.meta.url), 'utf8');
+  const rendered = renderDocMarkdown(rawDoc);
+  assert(rendered.includes('<h1>'), `${docFile} should render H1 heading`);
+  if (docFile === 'sync-architecture.md' || docFile === 'user-guide.md') {
+    assert(rendered.includes('<table class="doc-table">'), `${docFile} should render Markdown tables`);
+  }
+  if (docFile === 'user-guide.md') {
+    assert(rendered.includes('data-doc-file="sync-architecture.md"'), 'Cross-doc link to sync-architecture.md missing');
+    assert(rendered.includes('<pre><code>'), 'Fenced code block missing in user-guide.md');
+  }
+}
+console.log('✓ Bundled Markdown documentation tests passed');
 console.log('--- ALL UNIT TESTS COMPLETED SUCCESSFULLY ---');

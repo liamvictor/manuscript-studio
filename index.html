@@ -30,6 +30,10 @@
           <span>◫</span>
           <span class="btn-label">Split Screen</span>
         </button>
+        <button class="nav-btn" id="btn-github-sync" title="Sync directly with a GitHub repository (works on PC and phone)">
+          <span>☁️</span>
+          <span id="github-sync-btn-label">GitHub Sync</span>
+        </button>
         <button class="nav-btn" id="btn-link-folder" title="Link to local directory for clean Git synchronisation">
           <span>📁</span>
           <span id="sync-btn-label">Link Local Folder</span>
@@ -216,6 +220,7 @@
       </div>
       <div class="status-group">
         <span id="save-status-indicator" class="status-badge saved">All changes saved</span>
+        <span id="github-status-indicator" class="status-badge" style="cursor: pointer;" title="Click to manage Direct GitHub Sync">GitHub: Off</span>
         <span id="sync-status-indicator" class="status-badge" style="cursor: pointer;" title="Click to view folder sync status">Folder: Unlinked</span>
       </div>
     </footer>

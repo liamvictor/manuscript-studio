@@ -223,6 +223,192 @@ function formatInline(text = '') {
   return res;
 }
 
+function formatDocInline(text = '') {
+  let res = escapeHtml(text);
+  const tokens = [];
+  const stash = (html) => {
+    const idx = tokens.length;
+    tokens.push(html);
+    return `\u0000DTOK${idx}\u0000`;
+  };
+
+  // Inline code
+  res = res.replace(/`([^`]+)`/g, (_, code) => stash(`<code>${code}</code>`));
+
+  // Markdown links (including local .md cross-doc links)
+  res = res.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (match, label, rawUrl) => {
+    const cleanUrl = rawUrl.trim().replace(/&amp;/g, '&');
+    if (/^[a-z0-9-]+\.md$/i.test(cleanUrl)) {
+      return stash(`<a href="#" data-doc-file="${escapeAttr(cleanUrl.toLowerCase())}">${formatEmphasis(label)}</a>`);
+    }
+    const safeUrl = sanitizeUrl(cleanUrl);
+    if (!safeUrl) return match;
+    return stash(`<a href="${escapeAttr(safeUrl)}" target="_blank" rel="noopener noreferrer">${formatEmphasis(label)}</a>`);
+  });
+
+  // Bare http(s) URLs
+  res = res.replace(/(^|[\s(])(https?:\/\/[^\s<>"'\u0000]+)/gi, (match, prefix, rawUrl) => {
+    const decoded = rawUrl.replace(/&amp;/g, '&');
+    const { url, trailing } = trimTrailingUrlPunctuation(decoded);
+    const safeUrl = sanitizeUrl(url);
+    if (!safeUrl) return match;
+    return `${prefix}${stash(`<a href="${escapeAttr(safeUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(safeUrl)}</a>`)}${escapeHtml(trailing)}`;
+  });
+
+  res = formatEmphasis(res);
+  res = res.replace(/\u0000DTOK(\d+)\u0000/g, (_, i) => tokens[Number(i)]);
+  return res;
+}
+
+/**
+ * Full documentation Markdown renderer supporting fenced code blocks,
+ * GitHub-style pipe tables, headings (H1-H4), lists, blockquotes, and cross-doc links.
+ */
+export function renderDocMarkdown(md = '') {
+  if (!md) return '';
+  const lines = md.split(/\r?\n/);
+  const out = [];
+  let inCode = false;
+  let codeLines = [];
+  let inList = false;
+  let listType = null;
+  let inQuote = false;
+  let quoteLines = [];
+
+  const flushList = () => {
+    if (inList) {
+      out.push(`</${listType}>`);
+      inList = false;
+      listType = null;
+    }
+  };
+
+  const flushQuote = () => {
+    if (inQuote) {
+      out.push(`<blockquote>${quoteLines.map(l => `<p>${formatDocInline(l)}</p>`).join('')}</blockquote>`);
+      quoteLines = [];
+      inQuote = false;
+    }
+  };
+
+  const splitTableRow = (row) =>
+    row.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+
+  const isTableSeparator = (row) => {
+    const t = row.trim();
+    return /^\|?(\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?$/.test(t);
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const trimmed = raw.trim();
+
+    // Fenced code blocks
+    if (trimmed.startsWith('```')) {
+      flushQuote();
+      flushList();
+      if (!inCode) {
+        inCode = true;
+        codeLines = [];
+      } else {
+        out.push(`<pre><code>${escapeHtml(codeLines.join('\n'))}</code></pre>`);
+        inCode = false;
+        codeLines = [];
+      }
+      continue;
+    }
+
+    if (inCode) {
+      codeLines.push(raw);
+      continue;
+    }
+
+    // Markdown pipe tables
+    if (trimmed.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
+      flushQuote();
+      flushList();
+      const headers = splitTableRow(trimmed);
+      i++; // skip separator line
+      const rows = [];
+      while (i + 1 < lines.length && lines[i + 1].trim().includes('|') && lines[i + 1].trim() !== '') {
+        i++;
+        rows.push(splitTableRow(lines[i]));
+      }
+      const thead = `<thead><tr>${headers.map(h => `<th>${formatDocInline(h)}</th>`).join('')}</tr></thead>`;
+      const tbody = `<tbody>${rows.map(r => `<tr>${headers.map((_, idx) => `<td>${formatDocInline(r[idx] || '')}</td>`).join('')}</tr>`).join('')}</tbody>`;
+      out.push(`<div class="doc-table-wrap"><table class="doc-table">${thead}${tbody}</table></div>`);
+      continue;
+    }
+
+    // Horizontal rule
+    if (/^(\*{3,}|-{3,}|_{3,})$/.test(trimmed)) {
+      flushQuote();
+      flushList();
+      out.push('<hr>');
+      continue;
+    }
+
+    // Headings (H1-H4)
+    const hMatch = trimmed.match(/^(#{1,4})\s+(.*)$/);
+    if (hMatch) {
+      flushQuote();
+      flushList();
+      const lvl = hMatch[1].length;
+      out.push(`<h${lvl}>${formatDocInline(hMatch[2])}</h${lvl}>`);
+      continue;
+    }
+
+    // Blockquotes
+    if (trimmed.startsWith('>')) {
+      flushList();
+      inQuote = true;
+      quoteLines.push(trimmed.replace(/^>\s?/, ''));
+      continue;
+    } else {
+      flushQuote();
+    }
+
+    // Lists
+    const ulMatch = trimmed.match(/^[-*+]\s+(.*)$/);
+    if (ulMatch) {
+      if (!inList || listType !== 'ul') {
+        flushList();
+        out.push('<ul>');
+        inList = true;
+        listType = 'ul';
+      }
+      out.push(`<li>${formatDocInline(ulMatch[1])}</li>`);
+      continue;
+    }
+
+    const olMatch = trimmed.match(/^\d+\.\s+(.*)$/);
+    if (olMatch) {
+      if (!inList || listType !== 'ol') {
+        flushList();
+        out.push('<ol>');
+        inList = true;
+        listType = 'ol';
+      }
+      out.push(`<li>${formatDocInline(olMatch[1])}</li>`);
+      continue;
+    }
+
+    flushList();
+
+    if (!trimmed) continue;
+
+    out.push(`<p>${formatDocInline(trimmed)}</p>`);
+  }
+
+  if (inCode) {
+    out.push(`<pre><code>${escapeHtml(codeLines.join('\n'))}</code></pre>`);
+  }
+  flushQuote();
+  flushList();
+
+  return out.join('\n');
+}
+
 function escapeHtml(str = '') {
   return str
     .replace(/&/g, '&amp;')

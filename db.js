@@ -4,7 +4,7 @@
  */
 
 const DB_NAME = 'manuscript-studio-db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 let dbInstance = null;
 
@@ -35,6 +35,11 @@ export async function openDB() {
       // Store 3: File System Directory Handles for local folder sync
       if (!db.objectStoreNames.contains('file_handles')) {
         db.createObjectStore('file_handles', { keyPath: 'project_id' });
+      }
+
+      // Store 4: Direct GitHub Sync configurations (per project, never exported in backups)
+      if (!db.objectStoreNames.contains('github_sync')) {
+        db.createObjectStore('github_sync', { keyPath: 'project_id' });
       }
     };
 
@@ -116,9 +121,10 @@ export async function updateProject(project) {
 export async function deleteProject(id) {
   const db = await openDB();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(['projects', 'items', 'file_handles'], 'readwrite');
+    const tx = db.transaction(['projects', 'items', 'file_handles', 'github_sync'], 'readwrite');
     tx.objectStore('projects').delete(id);
     tx.objectStore('file_handles').delete(id);
+    tx.objectStore('github_sync').delete(id);
 
     // Delete all items belonging to this project
     const itemStore = tx.objectStore('items');
@@ -516,6 +522,47 @@ export async function removeDirectoryHandle(projectId) {
 }
 
 // -------------------------------------------------------------
+// Direct GitHub Sync Configuration Storage
+// -------------------------------------------------------------
+
+export async function saveGitHubConfig(projectId, config) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('github_sync', 'readwrite');
+    const store = tx.objectStore('github_sync');
+    store.put({
+      ...config,
+      project_id: projectId,
+      updated_at: Date.now()
+    });
+    tx.oncomplete = () => resolve(true);
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function getGitHubConfig(projectId) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('github_sync', 'readonly');
+    const store = tx.objectStore('github_sync');
+    const req = store.get(projectId);
+    req.onsuccess = () => resolve(req.result || null);
+    req.onerror = () => reject(tx.error);
+  });
+}
+
+export async function removeGitHubConfig(projectId) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('github_sync', 'readwrite');
+    const store = tx.objectStore('github_sync');
+    store.delete(projectId);
+    tx.oncomplete = () => resolve(true);
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+// -------------------------------------------------------------
 // Initial Project Seed Generator
 // -------------------------------------------------------------
 
@@ -590,17 +637,7 @@ export async function createExampleProject(customId = null) {
 
 Welcome to **Manuscript Studio**. This example project demonstrates how a book is organised into **Parts**, **Chapters**, and **Pages** in the **Navigator** on the left, alongside an example **Outline** and **Reference Notes** in the **Reference** section.
 
-Everything placed inside the **Manuscript** root is included when you export your finished book. Anything kept under **Reference** stays out of the final export, making it the ideal place for your outline, beat sheets, and background notes. Every keystroke is automatically saved locally in your browser's IndexedDB database as clean Markdown, and live word counts update in the status bar below.
-
-***
-
-## Placeholder Body Copy
-
-Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur.
-
-Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum. Curabitur pretium tincidunt lacus, nulla gravida orci a odio. Nullam varius, turpis et commodo pharetra, est eros bibendum elit, nec luctus magna felis sollicitudin mauris. Integer in mauris eu nibh euismod gravida.
-
-Duis ac tellus et risus vulputate vehicula. Donec lobortis risus a elit. Etiam tempor. Ut ullamcorper, ligula eu tempor congue, eros est euismod turpis, id tincidunt sapien risus a quam. Maecenas fermentum consequat mi. Donec fermentum. Pellentesque malesuada nulla a mi.`
+Everything placed inside the **Manuscript** root is included when you export your finished book. Anything kept under **Reference** stays out of the final export, making it the ideal place for your outline, beat sheets, and background notes. Every keystroke is automatically saved locally in your browser's IndexedDB database as clean Markdown, and live word counts update in the status bar below.`
   });
 
   await createItem({
@@ -615,17 +652,7 @@ Duis ac tellus et risus vulputate vehicula. Donec lobortis risus a elit. Etiam t
 
 Click any **Chapter** or **Part** folder in the Navigator—or double-click the **Manuscript** heading—to open **Continuous View**. All pages inside that folder stack vertically in a single continuous scroll so you can read and edit seamlessly across page boundaries.
 
-To consult your outline while drafting, click **Split Screen** in the top bar (or press \`Ctrl+\\\`). Click the right pane to focus it, then select **Book Outline Example** or **Chapter Beat Sheet** under **Reference → Outline** to view your plan side-by-side with your manuscript.
-
-***
-
-## Placeholder Body Copy
-
-Pellentesque habitant morbi tristique senectus et netus et malesuada fames ac turpis egestas. Vestibulum tortor quam, feugiat vitae, ultricies eget, tempor sit amet, ante. Donec eu libero sit amet quam egestas semper. Aenean ultricies mi vitae est. Mauris placerat eleifend leo.
-
-Quisque sit amet est et sapien ullamcorper pharetra. Vestibulum erat wisi, condimentum sed, commodo vitae, ornare sit amet, wisi. Aenean fermentum, elit eget tincidunt condimentum, eros ipsum rutrum orci, sagittis tempus lacus enim ac dui. Donec non enim in turpis pulvinar facilisis.
-
-Ut felis. Praesent dapibus, neque id cursus faucibus, tortor neque egestas augue, eu vulputate magna eros eu erat. Aliquam erat volutpat. Nam dui mi, tincidunt quis, accumsan porttitor, facilisis luctus, metus.`
+To consult your outline while drafting, click **Split Screen** in the top bar (or press \`Ctrl+\\\`). Click the right pane to focus it, then select **Book Outline Example** or **Chapter Beat Sheet** under **Reference → Outline** to view your plan side-by-side with your manuscript.`
   });
 
   const chapTwo = await createItem({
@@ -651,17 +678,7 @@ Your Navigator acts as a live structural outline for your entire project. Use **
 
 - **Reorder & Nest:** Drag any chapter or page up or down to change its position, or drop it onto the centre of a folder to nest it inside.
 - **Rename Inline:** Double-click any item in the Navigator (or click its pencil icon) to rename it immediately.
-- **Duplicate & Rubbish:** Clone whole chapters with one click, or move unwanted drafts to **Rubbish**, where they can be restored at any time.
-
-***
-
-## Placeholder Body Copy
-
-Phasellus ultrices nulla quis nibh. Quisque a lectus. Donec consectetuer ligula vulputate sem tristique cursus. Nam nulla quam, gravida non, commodo a, sodales sit amet, nisi. Pellentesque fermentum dolor. Aliquam quam lectus, facilisis auctor, ultrices ut, elementum vulputate, nunc.
-
-Sed adipiscing ornare risus. Morbi est est, blandit sit amet, sagittis vel, euismod vel, velit. Pellentesque egestas sem. Suspendisse commodo ullamcorper magna. Nulla sed leo. Class aptent taciti sociosqu ad litora torquent per conubia nostra, per inceptos himenaeos.
-
-Vestibulum ante ipsum primis in faucibus orci luctus et ultrices posuere cubilia curae; Fusce id purus. Ut varius tincidunt libero. Phasellus dolor. Maecenas vestibulum mollis diam. Pellentesque ut neque.`
+- **Duplicate & Rubbish:** Clone whole chapters with one click, or move unwanted drafts to **Rubbish**, where they can be restored at any time.`
   });
 
   await createItem({
@@ -676,17 +693,7 @@ Vestibulum ante ipsum primis in faucibus orci luctus et ultrices posuere cubilia
 
 The editor toolbar gives you rich-text formatting whilst storing standard, portable Markdown underneath. Use keyboard shortcuts for **bold** (\`Ctrl+B\`), *italic* (\`Ctrl+I\`), links (\`Ctrl+K\`), headings (\`Ctrl+1\`, \`Ctrl+2\`, \`Ctrl+3\`), normal paragraphs (\`Ctrl+0\`), and the \`*** Divider\` button for classic scene breaks. You can also type bare URLs like https://example.com or standard Markdown links such as [Example Reference](https://example.com) directly in your prose.
 
-> Tip: Keep chapter and page headings consistent so that Continuous View and exported drafts always stay clean and well-structured.
-
-***
-
-## Placeholder Body Copy
-
-Fusce vulputate eleifend sapien. Vestibulum purus quam, scelerisque ut, mollis sed, nonummy id, metus. Nullam accumsan lorem in dui. Cras ultricies mi eu turpis hendrerit fringilla. Vestibulum ante ipsum primis in faucibus orci luctus et ultrices posuere cubilia curae; In ac dui quis mi consectetuer lacinia.
-
-Nam pretium turpis et arcu. Duis arcu tortor, suscipit eget, imperdiet nec, imperdiet iaculis, ipsum. Sed aliquam ultrices mauris. Integer ante arcu, accumsan a, consectetuer eget, posuere ut, mauris. Praesent adipiscing. Phasellus ullamcorper ipsum rutrum nunc.
-
-Nunc nonummy metus. Vestibulum volutpat pretium libero. Cras id dui. Aenean ut eros et nisl sagittis vestibulum. Nullam nulla eros, ultricies sit amet, nonummy id, imperdiet feugiat, pede.`
+> Tip: Keep chapter and page headings consistent so that Continuous View and exported drafts always stay clean and well-structured.`
   });
 
   const partTwo = await createItem({
@@ -716,19 +723,9 @@ Nunc nonummy metus. Vestibulum volutpat pretium libero. Cras id dui. Aenean ut e
     synopsis: 'Explains Git-friendly local folder synchronisation, pulling external changes, importing manuscripts, and JSON backups.',
     content: `# Page 1: Local Folder Sync & Backups
 
-Click **Link Local Folder** in the top bar (supported in Chromium-based browsers) to mirror your project into numbered Markdown subdirectories on disk—ideal for clean Git diffs and external backups. If you edit files outside the studio or run \`git pull\`, use **Pull from Disk** to bring those changes straight back into your Navigator.
+Click **☁️ GitHub Sync** in the top bar to push and pull your manuscript directly with a private or shared GitHub repository from any computer or phone—complete with branch support for collaborators and automatic conflict checks. On desktop Chromium browsers, you can also click **Link Local Folder** to mirror your project into numbered Markdown subdirectories on disk and use **Pull from Disk** to reload external edits.
 
-You can also click **Import** to bring in existing Markdown (\`.md\`), Plain Text (\`.txt\`), Scrivener (\`.scriv\`), or JSON backup archives, and manage multiple books from the project switcher in the top-left corner.
-
-***
-
-## Placeholder Body Copy
-
-Praesent congue erat at massa. Sed cursus turpis vitae tortor. Donec posuere vulputate arcu. Phasellus accumsan cursus velit. Vestibulum ante ipsum primis in faucibus orci luctus et ultrices posuere cubilia curae; Sed aliquam, nisi quis porttitor congue, elit erat euismod orci, ac placerat dolor lectus quis orci.
-
-Phasellus consectetuer vestibulum elit. Aenean tellus metus, bibendum sed, posuere ac, mattis non, nunc. Vestibulum fringilla pede sit amet augue. In turpis. Pellentesque posuere. Praesent turpis. Aenean posuere, tortor sed cursus feugiat, nunc augue blandit nunc, eu sollicitudin urna dolor sagittis lacus.
-
-Donec elit libero, sodales nec, volutpat a, suscipit non, turpis. Nullam sagittis. Suspendisse pulvinar, augue ac venenatis condimentum, sem libero volutpat nibh, nec pellentesque velit pede quis nunc.`
+You can also click **Import** to bring in existing Markdown (\`.md\`), Plain Text (\`.txt\`), Scrivener (\`.scriv\`), or JSON backup archives, and manage multiple books from the project switcher in the top-left corner.`
   });
 
   await createItem({
@@ -743,17 +740,7 @@ Donec elit libero, sodales nec, volutpat a, suscipit non, turpis. Nullam sagitti
 
 When you are ready to share or print a draft, click **Export** in the top bar. Select the exact chapters and pages you wish to include, choose a title page and scene separator, and export to **Print / PDF**, **Markdown**, **Self-Contained HTML**, or **Plain Text**.
 
-To tailor the reading and writing experience, click **Aa Fonts & Appearance** to adjust interface and manuscript fonts, text size (\`Ctrl+=\` / \`Ctrl+-\`), and line spacing, or click the moon/sun button to toggle between Light and Dark themes.
-
-***
-
-## Placeholder Body Copy
-
-Etiam sit amet orci eget eros faucibus tincidunt. Duis leo. Sed fringilla mauris sit amet nibh. Donec sodales sagittis magna. Sed consequat, leo eget bibendum sodales, augue velit cursus nunc, quis gravida magna mi a libero. Fusce vulputate eleifend sapien.
-
-Curabitur ullamcorper ultricies nisi. Nam eget dui. Etiam rhoncus. Maecenas tempus, tellus eget condimentum rhoncus, sem quam semper libero, sit amet adipiscing sem neque sed ipsum. Nam quam nunc, blandit vel, luctus pulvinar, hendrerit id, lorem.
-
-Maecenas nec odio et ante tincidunt tempus. Donec vitae sapien ut libero venenatis faucibus. Nullam quis ante. Etiam sit amet orci eget eros faucibus tincidunt.`
+To tailor the reading and writing experience, click **Aa Fonts & Appearance** to adjust interface and manuscript fonts, text size (\`Ctrl+=\` / \`Ctrl+-\`), and line spacing, or click the moon/sun button to toggle between Light and Dark themes.`
   });
 
   // Reference Root: Example Outline & Reference Notes
@@ -781,7 +768,7 @@ Use this document to plan the high-level architecture of your book before or dur
 
 - **Working Title:** Example Manuscript
 - **Target Word Count:** 50,000 words
-- **Core Premise:** Demonstrate a clean multi-part book structure with explanatory notes and Lorem ipsum placeholder bulk.
+- **Core Premise:** Demonstrate a clean multi-part book structure with clear explanatory notes and structured outline templates.
 - **Audience & Tone:** Clear, structured, and easy to adapt to fiction or non-fiction projects.
 
 ## Part One: Getting Started (Act I — Setup)

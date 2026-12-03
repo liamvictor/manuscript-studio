@@ -23,13 +23,17 @@ import {
   seedInitialProjectIfEmpty,
   createExampleProject,
   getDirectoryHandle,
-  removeDirectoryHandle
+  removeDirectoryHandle,
+  saveGitHubConfig,
+  getGitHubConfig,
+  removeGitHubConfig
 } from './db.js';
 
 import {
   EditorInstance,
   calculateWordCount,
-  calculateStats
+  calculateStats,
+  renderDocMarkdown
 } from './editor.js';
 
 import {
@@ -38,6 +42,14 @@ import {
   pushProjectToDisk,
   pullProjectFromDisk
 } from './fs-sync.js';
+
+import {
+  parseRepoInput,
+  normaliseBasePath,
+  testGitHubConnection,
+  pushProjectToGitHub,
+  pullProjectFromGitHub
+} from './github-sync.js';
 
 import {
   parseMarkdownToTree,
@@ -275,8 +287,9 @@ async function loadProject(projectId) {
     .forEach(folder => state.expandedFolderIds.add(folder.id));
   renderNavigatorTree();
 
-  // Check Local Folder link status
+  // Check Local Folder and GitHub Sync status
   await updateFolderSyncStatus();
+  await updateGitHubSyncStatus();
 
   // Select first available manuscript document in tree order
   const manuscriptItems = state.allItems.filter(i => i.root_type === 'manuscript');
@@ -753,6 +766,7 @@ async function handleEditorSave(saveData) {
 // -------------------------------------------------------------
 
 let syncDebounceTimer = null;
+let githubAutoPushTimer = null;
 
 function triggerAutoGitSync() {
   if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
@@ -770,6 +784,64 @@ function triggerAutoGitSync() {
       }
     }
   }, 1200);
+
+  if (githubAutoPushTimer) clearTimeout(githubAutoPushTimer);
+  githubAutoPushTimer = setTimeout(async () => {
+    const ghConfig = await getGitHubConfig(state.currentProject.id);
+    if (ghConfig && ghConfig.autoSync && ghConfig.token && ghConfig.owner && ghConfig.repo) {
+      const ghIndicator = document.getElementById('github-status-indicator');
+      if (ghIndicator) {
+        ghIndicator.textContent = 'GitHub: Syncing…';
+        ghIndicator.className = 'status-badge saving';
+      }
+      try {
+        const res = await pushProjectToGitHub(state.currentProject, ghConfig);
+        if (res.success) {
+          if (ghIndicator) {
+            ghIndicator.textContent = `GitHub: ${ghConfig.branch || 'main'} ✓`;
+            ghIndicator.className = 'status-badge saved';
+          }
+        } else if (res.conflict) {
+          if (ghIndicator) {
+            ghIndicator.textContent = 'GitHub: Pull Needed';
+            ghIndicator.className = 'status-badge';
+          }
+        } else if (ghIndicator) {
+          ghIndicator.textContent = 'GitHub: Error';
+          ghIndicator.className = 'status-badge';
+        }
+      } catch (e) {
+        console.warn('Auto GitHub sync error:', e);
+        if (ghIndicator) {
+          ghIndicator.textContent = 'GitHub: Error';
+          ghIndicator.className = 'status-badge';
+        }
+      }
+    }
+  }, 4000);
+}
+
+async function updateGitHubSyncStatus() {
+  const indicator = document.getElementById('github-status-indicator');
+  const btnLabel = document.getElementById('github-sync-btn-label');
+  const config = await getGitHubConfig(state.currentProject.id);
+
+  if (config && config.owner && config.repo && config.token) {
+    const branch = config.branch || 'main';
+    if (indicator) {
+      indicator.textContent = config.lastSyncedSha
+        ? `GitHub: ${branch} ✓`
+        : `GitHub: ${branch}`;
+      indicator.className = 'status-badge saved';
+    }
+    if (btnLabel) btnLabel.textContent = 'GitHub Synced';
+  } else {
+    if (indicator) {
+      indicator.textContent = 'GitHub: Off';
+      indicator.className = 'status-badge';
+    }
+    if (btnLabel) btnLabel.textContent = 'GitHub Sync';
+  }
 }
 
 async function updateFolderSyncStatus() {
@@ -807,6 +879,14 @@ function setupTopBarEvents() {
   const splitBtn = document.getElementById('btn-toggle-split');
   splitBtn.addEventListener('click', toggleSplitScreen);
   document.getElementById('btn-close-split').addEventListener('click', toggleSplitScreen);
+
+  // Direct GitHub Sync
+  document.getElementById('btn-github-sync').addEventListener('click', () => {
+    openGitHubSyncModal();
+  });
+  document.getElementById('github-status-indicator').addEventListener('click', () => {
+    openGitHubSyncModal();
+  });
 
   // Link Local Folder
   document.getElementById('btn-link-folder').addEventListener('click', () => {
@@ -1011,11 +1091,11 @@ function setupKeyboardShortcuts() {
 // Modals Implementation
 // -------------------------------------------------------------
 
-function renderModal(title, bodyHtml, footerButtons = []) {
+function renderModal(title, bodyHtml, footerButtons = [], { wide = false } = {}) {
   const container = document.getElementById('modal-container');
   container.innerHTML = `
     <div class="modal-overlay" id="active-modal-overlay">
-      <div class="modal-dialog">
+      <div class="modal-dialog ${wide ? 'modal-wide' : ''}">
         <div class="modal-header">
           <h3>${title}</h3>
           <button class="icon-btn" id="modal-close-x">✕</button>
@@ -1158,6 +1238,245 @@ async function openProjectModal() {
         openProjectModal();
       }
     });
+  });
+}
+
+// 2a. Direct GitHub Sync Modal (PC & Mobile)
+async function openGitHubSyncModal() {
+  const existing = await getGitHubConfig(state.currentProject.id);
+  const safeVal = (s = '') => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const repoValue = existing ? `${existing.owner}/${existing.repo}` : '';
+  const branchValue = existing?.branch || 'main';
+  const basePathValue = existing?.basePath || '';
+  const tokenValue = existing?.token || '';
+  const autoSyncChecked = Boolean(existing?.autoSync);
+  const lastSyncSummary = existing?.lastSyncedAt
+    ? `Last synced ${new Date(existing.lastSyncedAt).toLocaleString('en-GB')} (${(existing.lastSyncedSha || '').slice(0, 7)})`
+    : 'Not yet synced with GitHub';
+
+  const bodyHtml = `
+    <div style="font-size: 0.9rem; line-height: 1.5;">
+      <p style="margin-bottom: 12px; color: var(--text-muted);">
+        Sync this project directly with a private or shared GitHub repository as clean Markdown files. Works on <strong>PC, Mac, Linux, iOS, and Android</strong> with no server required.
+      </p>
+
+      <div id="gh-status-banner" style="padding: 10px 12px; border-radius: 6px; margin-bottom: 14px; background: var(--bg-primary); border: 1px solid var(--border-color); font-size: 0.85rem;">
+        <strong>Status:</strong> <span id="gh-status-text">${safeVal(lastSyncSummary)}</span>
+      </div>
+
+      <div class="form-group">
+        <label for="gh-repo-input">GitHub Repository (<code>owner/repo</code> or URL)</label>
+        <input type="text" id="gh-repo-input" class="form-control" placeholder="e.g., your-username/my-novel" value="${safeVal(repoValue)}" />
+      </div>
+
+      <div class="form-group" style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+        <div>
+          <label for="gh-branch-input">Branch</label>
+          <input type="text" id="gh-branch-input" class="form-control" placeholder="main" value="${safeVal(branchValue)}" />
+        </div>
+        <div>
+          <label for="gh-path-input">Subfolder (optional)</label>
+          <input type="text" id="gh-path-input" class="form-control" placeholder="e.g., books/novel-1" value="${safeVal(basePathValue)}" />
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label for="gh-token-input">Fine-Grained Personal Access Token</label>
+        <input type="password" id="gh-token-input" class="form-control" placeholder="github_pat_..." value="${safeVal(tokenValue)}" autocomplete="off" />
+        <details style="margin-top: 6px; font-size: 0.8rem; color: var(--text-muted);">
+          <summary style="cursor: pointer;">How to create a token (30 seconds)</summary>
+          <ol style="margin-top: 6px; padding-left: 18px;">
+            <li>Open GitHub → <strong>Settings → Developer settings → Personal access tokens → Fine-grained tokens</strong>.</li>
+            <li>Select <strong>Only select repositories</strong> and choose your book's repository.</li>
+            <li>Under <strong>Repository permissions</strong>, set <strong>Contents</strong> to <strong>Read and write</strong>, then generate and paste the token above.</li>
+          </ol>
+          <p style="margin-top: 6px;">Your token is stored locally in this browser only and is never included in JSON backups or pushed to GitHub.</p>
+        </details>
+      </div>
+
+      <div class="form-group">
+        <label for="gh-commit-msg-input">Commit Message (optional, used on Push)</label>
+        <input type="text" id="gh-commit-msg-input" class="form-control" placeholder="e.g., Draft Chapter 2 revisions" />
+      </div>
+
+      <div class="form-group" style="display: flex; align-items: center; gap: 8px;">
+        <input type="checkbox" id="gh-autosync-chk" ${autoSyncChecked ? 'checked' : ''} />
+        <label for="gh-autosync-chk" style="margin: 0; cursor: pointer;">Auto-push to GitHub 4 seconds after edits (pauses safely on remote conflicts)</label>
+      </div>
+
+      <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px;">
+        <button type="button" class="nav-btn" id="btn-gh-test">🔍 Test Connection</button>
+        <button type="button" class="nav-btn" id="btn-gh-pull">⬇️ Pull from GitHub</button>
+        <button type="button" class="nav-btn primary" id="btn-gh-push">⬆️ Push to GitHub</button>
+        <button type="button" class="nav-btn" id="btn-gh-docs">📖 Sync & Collaboration Guide</button>
+      </div>
+    </div>
+  `;
+
+  const setBanner = (msg, type = 'info') => {
+    const banner = document.getElementById('gh-status-banner');
+    const txt = document.getElementById('gh-status-text');
+    if (txt) txt.textContent = msg;
+    if (banner) {
+      if (type === 'ok') {
+        banner.style.borderColor = 'var(--success)';
+        banner.style.background = 'rgba(46, 139, 87, 0.1)';
+      } else if (type === 'error') {
+        banner.style.borderColor = 'var(--danger)';
+        banner.style.background = 'rgba(217, 79, 79, 0.1)';
+      } else {
+        banner.style.borderColor = 'var(--border-color)';
+        banner.style.background = 'var(--bg-primary)';
+      }
+    }
+  };
+
+  const readFormConfig = () => {
+    const repoRaw = document.getElementById('gh-repo-input').value;
+    const parsed = parseRepoInput(repoRaw);
+    if (!parsed) {
+      setBanner('Please enter a valid repository like "username/my-novel".', 'error');
+      return null;
+    }
+    const token = document.getElementById('gh-token-input').value.trim();
+    if (!token) {
+      setBanner('Please enter your GitHub Personal Access Token.', 'error');
+      return null;
+    }
+    const branch = document.getElementById('gh-branch-input').value.trim() || 'main';
+    const basePath = normaliseBasePath(document.getElementById('gh-path-input').value || '');
+    const autoSync = document.getElementById('gh-autosync-chk').checked;
+
+    const sameTarget = existing &&
+      existing.owner === parsed.owner &&
+      existing.repo === parsed.repo &&
+      (existing.branch || 'main') === branch &&
+      normaliseBasePath(existing.basePath || '') === basePath;
+
+    return {
+      owner: parsed.owner,
+      repo: parsed.repo,
+      branch,
+      basePath,
+      token,
+      autoSync,
+      lastSyncedSha: sameTarget ? existing.lastSyncedSha : null,
+      lastSyncedAt: sameTarget ? existing.lastSyncedAt : null
+    };
+  };
+
+  const footerButtons = [
+    {
+      label: 'Save Settings',
+      primary: true,
+      onClick: async () => {
+        const cfg = readFormConfig();
+        if (!cfg) return;
+        await saveGitHubConfig(state.currentProject.id, cfg);
+        await updateGitHubSyncStatus();
+        setBanner(`Saved settings for ${cfg.owner}/${cfg.repo} (${cfg.branch}).`, 'ok');
+      }
+    }
+  ];
+
+  if (existing) {
+    footerButtons.push({
+      label: 'Disconnect',
+      primary: false,
+      onClick: async () => {
+        if (confirm('Disconnect GitHub Sync for this project? Your local project and remote GitHub repository will both remain intact.')) {
+          await removeGitHubConfig(state.currentProject.id);
+          await updateGitHubSyncStatus();
+          closeModal();
+        }
+      }
+    });
+  }
+
+  footerButtons.push({
+    label: 'Close',
+    primary: false,
+    onClick: closeModal
+  });
+
+  renderModal('Direct GitHub Sync (PC & Mobile)', bodyHtml, footerButtons);
+
+  document.getElementById('btn-gh-docs').addEventListener('click', () => {
+    openHelpModal('sync-architecture.md');
+  });
+
+  document.getElementById('btn-gh-test').addEventListener('click', async () => {
+    const cfg = readFormConfig();
+    if (!cfg) return;
+    setBanner('Testing GitHub connection…');
+    try {
+      const res = await testGitHubConnection(cfg);
+      setBanner(res.message, res.ok ? 'ok' : 'error');
+    } catch (err) {
+      setBanner(`Network error: ${err.message}`, 'error');
+    }
+  });
+
+  document.getElementById('btn-gh-push').addEventListener('click', async () => {
+    const cfg = readFormConfig();
+    if (!cfg) return;
+    await saveGitHubConfig(state.currentProject.id, cfg);
+    const commitMessage = document.getElementById('gh-commit-msg-input').value.trim();
+
+    setBanner('Pushing to GitHub…');
+    try {
+      let res = await pushProjectToGitHub(state.currentProject, cfg, {
+        commitMessage,
+        onProgress: (m) => setBanner(m)
+      });
+
+      if (res.conflict) {
+        const overwrite = confirm(
+          `${res.message}\n\nClick Cancel to pull the latest changes first (recommended), or OK to overwrite the remote branch with your local version.`
+        );
+        if (!overwrite) {
+          setBanner('Push paused. Click "Pull from GitHub" to fetch the latest remote version.', 'error');
+          return;
+        }
+        res = await pushProjectToGitHub(state.currentProject, cfg, {
+          commitMessage,
+          force: true,
+          onProgress: (m) => setBanner(m)
+        });
+      }
+
+      if (res.success) {
+        setBanner(res.message, 'ok');
+        await updateGitHubSyncStatus();
+      } else {
+        setBanner(res.message, 'error');
+      }
+    } catch (err) {
+      setBanner(`Push failed: ${err.message}`, 'error');
+    }
+  });
+
+  document.getElementById('btn-gh-pull').addEventListener('click', async () => {
+    const cfg = readFormConfig();
+    if (!cfg) return;
+    if (!confirm(`Pull latest Manuscript and Reference files from ${cfg.owner}/${cfg.repo} (${cfg.branch})? Local Manuscript and Reference items in this project will be updated to match GitHub (Rubbish is preserved).`)) {
+      return;
+    }
+    await saveGitHubConfig(state.currentProject.id, cfg);
+    setBanner('Pulling from GitHub…');
+    try {
+      const res = await pullProjectFromGitHub(state.currentProject, cfg, {
+        onProgress: (m) => setBanner(m)
+      });
+      if (res.success) {
+        await loadProject(state.currentProject.id);
+        setBanner(res.message, 'ok');
+      } else {
+        setBanner(res.message, 'error');
+      }
+    } catch (err) {
+      setBanner(`Pull failed: ${err.message}`, 'error');
+    }
   });
 }
 
@@ -1800,13 +2119,34 @@ function openTypographyModal() {
   updatePreview();
 }
 
-// 6. User Guide & Help Documentation Modal
-function openHelpModal() {
-  const bodyHtml = `
+// 6. In-App Documentation & User Guide Modal
+const DOC_FILES = [
+  { key: 'quick', label: '⚡ Quick Start & Shortcuts', file: null, title: 'Manuscript Studio Quick Start' },
+  { key: 'user-guide.md', label: '📘 User Guide', file: 'user-guide.md', title: 'Manuscript Studio User Guide' },
+  { key: 'sync-architecture.md', label: '☁️ Sync & Collaboration', file: 'sync-architecture.md', title: 'Sync & Collaboration Architecture' },
+  { key: 'readme.md', label: '📄 Project Overview', file: 'readme.md', title: 'Manuscript Studio Overview' }
+];
+const docMarkdownCache = new Map();
+
+async function loadDocMarkdownFile(filename) {
+  if (docMarkdownCache.has(filename)) {
+    return docMarkdownCache.get(filename);
+  }
+  const res = await fetch(`./${filename}`);
+  if (!res.ok) {
+    throw new Error(`Could not load ${filename} (HTTP ${res.status})`);
+  }
+  const text = await res.text();
+  docMarkdownCache.set(filename, text);
+  return text;
+}
+
+function getQuickStartHtml() {
+  return `
     <div style="font-size: 0.92rem; line-height: 1.6; color: var(--text-main);">
       <!-- Quick Overview -->
       <div style="padding: 12px 14px; background: var(--accent-light); border-radius: 8px; margin-bottom: 18px; border-left: 4px solid var(--accent-color);">
-        <strong>Manuscript Studio</strong> is a fast, local-first writing environment built for long manuscripts, novels, and research. All projects are stored in your browser's IndexedDB database and can be synchronised directly to a local Git directory.
+        <strong>Manuscript Studio</strong> is a fast, local-first writing environment built for long manuscripts, novels, and non-fiction books. All projects are cached locally in IndexedDB and can sync across PC and phone via <strong>Direct GitHub Sync</strong> or desktop local folders.
       </div>
 
       <!-- Section 1: The Navigator -->
@@ -1835,12 +2175,12 @@ function openHelpModal() {
 
       <hr style="border: 0; border-top: 1px solid var(--border-color); margin: 16px 0;">
 
-      <!-- Section 3: Git Sync & Import/Export -->
+      <!-- Section 3: Sync, Multi-Device & Import/Export -->
       <div style="margin-bottom: 18px;">
-        <h4 style="font-size: 1.05rem; margin-bottom: 6px;">3. Git-Friendly Folder Synchronisation & Importers</h4>
+        <h4 style="font-size: 1.05rem; margin-bottom: 6px;">3. GitHub Sync, Local Folder Sync & Importers</h4>
         <ul style="padding-left: 20px; margin-bottom: 8px;">
-          <li><strong>Link Local Folder:</strong> Click <strong>Link Local Folder</strong> in the top bar to mirror your active project into clean numbered Markdown files on disk (e.g. <code>Manuscript/01-chapter-one/01-scene.md</code>) for clean Git diffs.</li>
-          <li><strong>Pull from Disk:</strong> If you run <code>git pull</code> or edit files externally, use Pull from Disk to refresh your Navigator.</li>
+          <li><strong>Direct GitHub Sync (PC & Mobile):</strong> Click <strong>☁️ GitHub Sync</strong> in the top bar to push and pull clean Markdown files directly with a GitHub repository on any computer or phone—with conflict protection and branch support for collaborators. See the <a href="#" data-doc-file="sync-architecture.md">Sync &amp; Collaboration</a> tab for full details.</li>
+          <li><strong>Link Local Folder (Desktop):</strong> Click <strong>Link Local Folder</strong> in the top bar to mirror your active project into clean numbered Markdown files on disk (e.g. <code>Manuscript/01-chapter-one/01-page.md</code>) for local Git workflows.</li>
           <li><strong>File Importer:</strong> Import <code>.md</code> and <code>.txt</code> files with automatic heading splitting, or import entire Scrivener <code>.scriv</code> projects with XML manifest and RTF parsing.</li>
           <li><strong>Export:</strong> Export your manuscript to <strong>Print / PDF</strong>, <strong>Markdown</strong>, <strong>HTML</strong>, or <strong>Plain Text</strong> with customisable typography and chapter page breaks.</li>
         </ul>
@@ -1851,46 +2191,72 @@ function openHelpModal() {
       <!-- Section 4: Keyboard Shortcuts -->
       <div>
         <h4 style="font-size: 1.05rem; margin-bottom: 8px;">4. Keyboard Shortcuts</h4>
-        <table style="width: 100%; border-collapse: collapse; font-size: 0.85rem;">
-          <thead>
-            <tr style="border-bottom: 1px solid var(--border-color); text-align: left;">
-              <th style="padding: 6px 8px;">Action</th>
-              <th style="padding: 6px 8px;">Shortcut</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr style="border-bottom: 1px solid var(--border-subtle);"><td style="padding: 6px 8px;">Add New Page</td><td style="padding: 6px 8px;"><code>Ctrl + N</code> (or <code>Cmd + N</code>)</td></tr>
-            <tr style="border-bottom: 1px solid var(--border-subtle);"><td style="padding: 6px 8px;">Toggle Split-Screen</td><td style="padding: 6px 8px;"><code>Ctrl + \\</code> (or <code>Cmd + \\</code>)</td></tr>
-            <tr style="border-bottom: 1px solid var(--border-subtle);"><td style="padding: 6px 8px;">Bold / Italic / Underline</td><td style="padding: 6px 8px;"><code>Ctrl + B</code> / <code>Ctrl + I</code> / <code>Ctrl + U</code></td></tr>
-            <tr style="border-bottom: 1px solid var(--border-subtle);"><td style="padding: 6px 8px;">Insert / Edit Link</td><td style="padding: 6px 8px;"><code>Ctrl + K</code> (or <code>Cmd + K</code>)</td></tr>
-            <tr style="border-bottom: 1px solid var(--border-subtle);"><td style="padding: 6px 8px;">Headings (H1 / H2 / H3)</td><td style="padding: 6px 8px;"><code>Ctrl + 1</code> / <code>Ctrl + 2</code> / <code>Ctrl + 3</code></td></tr>
-            <tr style="border-bottom: 1px solid var(--border-subtle);"><td style="padding: 6px 8px;">Increase / Decrease Font Size</td><td style="padding: 6px 8px;"><code>Ctrl + =</code> / <code>Ctrl + -</code></td></tr>
-            <tr style="border-bottom: 1px solid var(--border-subtle);"><td style="padding: 6px 8px;">Force Immediate Save</td><td style="padding: 6px 8px;"><code>Ctrl + S</code></td></tr>
-            <tr><td style="padding: 6px 8px;">Open User Guide / Help</td><td style="padding: 6px 8px;"><code>F1</code></td></tr>
-          </tbody>
-        </table>
+        <div class="doc-table-wrap">
+          <table class="doc-table">
+            <thead>
+              <tr>
+                <th>Action</th>
+                <th>Shortcut</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td>Add New Page</td><td><code>Ctrl + N</code> (or <code>Cmd + N</code>)</td></tr>
+              <tr><td>Toggle Split-Screen</td><td><code>Ctrl + \\</code> (or <code>Cmd + \\</code>)</td></tr>
+              <tr><td>Bold / Italic / Underline</td><td><code>Ctrl + B</code> / <code>Ctrl + I</code> / <code>Ctrl + U</code></td></tr>
+              <tr><td>Insert / Edit Link</td><td><code>Ctrl + K</code> (or <code>Cmd + K</code>)</td></tr>
+              <tr><td>Headings (H1 / H2 / H3)</td><td><code>Ctrl + 1</code> / <code>Ctrl + 2</code> / <code>Ctrl + 3</code></td></tr>
+              <tr><td>Increase / Decrease Font Size</td><td><code>Ctrl + =</code> / <code>Ctrl + -</code></td></tr>
+              <tr><td>Force Immediate Save</td><td><code>Ctrl + S</code></td></tr>
+              <tr><td>Open Documentation &amp; Help</td><td><code>F1</code></td></tr>
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   `;
+}
 
-  renderModal('Studio User Guide & Reference Manual', bodyHtml, [
+function openHelpModal(initialTab = 'quick') {
+  let activeTabKey = DOC_FILES.some(d => d.key === initialTab) ? initialTab : 'quick';
+
+  const tabsHtml = DOC_FILES.map(doc => `
+    <button type="button" class="doc-tab-btn ${doc.key === activeTabKey ? 'active' : ''}" data-doc-tab="${doc.key}">
+      ${doc.label}
+    </button>
+  `).join('');
+
+  const bodyHtml = `
+    <div>
+      <div class="doc-tabs" id="doc-tabs-bar">${tabsHtml}</div>
+      <div class="doc-viewer" id="doc-viewer-content">Loading documentation…</div>
+    </div>
+  `;
+
+  renderModal('Documentation & User Guide', bodyHtml, [
     {
-      label: 'Add Guide to Reference',
+      label: 'Save Doc to Reference',
       primary: false,
       onClick: async () => {
-        // Create a reference note with the guide content
-        const guideDoc = await createItem({
-          projectId: state.currentProject.id,
-          parentId: null,
-          rootType: 'reference',
-          type: 'document',
-          title: 'Manuscript Studio Manual',
-          content: `# Manuscript Studio User Guide\n\n- **Navigator:** Reorder pages and folders by dragging.\n- **Continuous View:** Click any folder to read and edit all pages stacked vertically.\n- **Split Screen:** Press Ctrl+\\ to view Reference notes side-by-side with your active page.\n- **Git Sync:** Link a local directory to export clean numbered Markdown files for Git.\n- **Export:** Click Export in the top bar to export to PDF, HTML, Markdown, or Plain Text.`
-        });
-        await refreshNavigatorItems();
-        selectItem(guideDoc.id, state.activePaneTarget);
-        closeModal();
-        alert('User guide added to your Reference folder for quick side-by-side viewing!');
+        const activeMeta = DOC_FILES.find(d => d.key === activeTabKey) || DOC_FILES[1];
+        const targetFile = activeMeta.file || 'user-guide.md';
+        const targetTitle = activeMeta.file ? activeMeta.title : 'Manuscript Studio User Guide';
+        try {
+          const mdContent = await loadDocMarkdownFile(targetFile);
+          const guideDoc = await createItem({
+            projectId: state.currentProject.id,
+            parentId: null,
+            rootType: 'reference',
+            type: 'document',
+            title: targetTitle,
+            content: mdContent
+          });
+          await refreshNavigatorItems();
+          selectItem(guideDoc.id, state.activePaneTarget);
+          closeModal();
+          alert(`Added "${targetTitle}" to your Reference section for side-by-side viewing.`);
+        } catch (err) {
+          alert(`Could not load ${targetFile}: ${err.message}`);
+        }
       }
     },
     {
@@ -1898,5 +2264,51 @@ function openHelpModal() {
       primary: true,
       onClick: closeModal
     }
-  ]);
+  ], { wide: true });
+
+  const viewerEl = document.getElementById('doc-viewer-content');
+  const tabBtns = document.querySelectorAll('[data-doc-tab]');
+
+  const activateTab = async (tabKey) => {
+    activeTabKey = DOC_FILES.some(d => d.key === tabKey) ? tabKey : 'quick';
+    tabBtns.forEach(btn => {
+      btn.classList.toggle('active', btn.getAttribute('data-doc-tab') === activeTabKey);
+    });
+
+    const meta = DOC_FILES.find(d => d.key === activeTabKey);
+    if (!meta || !meta.file) {
+      viewerEl.innerHTML = getQuickStartHtml();
+      return;
+    }
+
+    viewerEl.innerHTML = `<p style="color: var(--text-muted);">Loading <code>${meta.file}</code>…</p>`;
+    try {
+      const md = await loadDocMarkdownFile(meta.file);
+      viewerEl.innerHTML = renderDocMarkdown(md);
+    } catch (err) {
+      viewerEl.innerHTML = `
+        <div style="padding: 12px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-primary);">
+          <p><strong>Could not load <code>${meta.file}</code> automatically.</strong></p>
+          <p style="font-size: 0.85rem; color: var(--text-muted);">Serve Manuscript Studio over a local HTTP server (e.g. <code>python3 -m http.server 8080</code>) or GitHub Pages so bundled Markdown docs can be loaded offline and displayed here.</p>
+        </div>
+      `;
+    }
+  };
+
+  tabBtns.forEach(btn => {
+    btn.addEventListener('click', () => {
+      activateTab(btn.getAttribute('data-doc-tab'));
+    });
+  });
+
+  // Intercept internal cross-doc links like [sync-architecture.md](sync-architecture.md)
+  viewerEl.addEventListener('click', (e) => {
+    const docLink = e.target.closest('a[data-doc-file]');
+    if (docLink) {
+      e.preventDefault();
+      activateTab(docLink.getAttribute('data-doc-file'));
+    }
+  });
+
+  activateTab(activeTabKey);
 }

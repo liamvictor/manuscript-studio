@@ -19,8 +19,9 @@ A fast, lightweight, personal writing studio designed for long-form manuscripts,
      * **Rubbish:** Recoverable holding area with single-click restore or permanent emptying.
    * Deterministic drag-and-drop reordering, re-parenting, inline renaming, and duplication.
 
-3. **Dual Synchronisation & Backup**
-   * **Git-Friendly Local Folder Sync (File System Access API):** Mirrors your Navigator into clean numbered Markdown (`.md`) subdirectories (e.g. `Manuscript/01-chapter-one/01-opening-page.md`) for clean Git diffs.
+3. **Multi-Device Synchronisation & Backup**
+   * **Direct GitHub Sync (PC & Mobile):** Push and pull clean numbered Markdown files directly with any private or shared GitHub repository from desktop or phone browsers—with atomic commits, conflict protection, and branch-based collaboration.
+   * **Desktop Local Folder Sync (File System Access API):** Mirrors your Navigator into clean numbered Markdown (`.md`) subdirectories (e.g. `Manuscript/01-chapter-one/01-opening-page.md`) for local Git or cloud-drive folders.
    * **Manual Backup & Restore:** Portable one-click JSON backup export and import.
 
 4. **Writing & Editing**
@@ -49,3 +50,10 @@ python3 -m http.server 8080
 ```
 
 Then visit `http://localhost:8080` in your web browser.
+
+---
+
+## Documentation
+
+* **[User Guide](user-guide.md):** Complete walkthrough covering the Navigator, Continuous View, Split Screen, Links, Direct GitHub Sync (PC ↔ Phone), Collaboration, and Multi-Format Export.
+* **[Sync & Storage Architecture](sync-architecture.md):** Detailed overview of current and future storage, multi-device sync, and collaboration options.
