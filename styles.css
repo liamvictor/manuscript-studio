@@ -114,6 +114,19 @@ html, body {
   height: 24px;
 }
 
+.app-version-badge {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  padding: 2px 7px;
+  line-height: 1.2;
+  letter-spacing: 0.01em;
+}
+
 .project-selector-btn {
   display: flex;
   align-items: center;

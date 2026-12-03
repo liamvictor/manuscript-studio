@@ -66,6 +66,9 @@ import {
   triggerPrintPdf
 } from './compiler.js';
 
+// Application Version (displayed in the top navigation bar)
+export const APP_VERSION = '1.2.0';
+
 // Application State
 const state = {
   currentProject: null,
@@ -856,9 +859,15 @@ async function updateFolderSyncStatus() {
 // -------------------------------------------------------------
 
 function setupTopBarEvents() {
+  // Sync top-bar version badge
+  const versionBadge = document.getElementById('app-version-badge');
+  if (versionBadge) {
+    versionBadge.textContent = `v${APP_VERSION}`;
+  }
+
   // Brand Logo click
   document.getElementById('brand-logo-btn').addEventListener('click', () => {
-    alert(`Manuscript Studio v1.0\nPersonal offline-first writing application.\nActive Project: ${state.currentProject.title}`);
+    alert(`Manuscript Studio v${APP_VERSION}\nPersonal offline-first writing application.\nActive Project: ${state.currentProject.title}`);
   });
 
   // Project Switcher
