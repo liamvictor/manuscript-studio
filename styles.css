@@ -23,6 +23,7 @@
   --font-editor: "SF Mono", Consolas, Monaco, "Courier New", monospace;
   --font-size-editor: 18px;
   --line-height-editor: 1.8;
+  --editor-paragraph-indent: 0;
   --font-mono: "SF Mono", Consolas, Monaco, monospace;
   --shadow-sm: 0 1px 3px rgba(0,0,0,0.06);
   --shadow-md: 0 4px 12px rgba(0,0,0,0.08);
@@ -574,7 +575,7 @@ html, body {
 
 .writing-canvas p {
   margin-bottom: 1.3em;
-  text-indent: 1.8em;
+  text-indent: var(--editor-paragraph-indent, 0);
 }
 
 .writing-canvas h1,

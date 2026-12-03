@@ -479,12 +479,15 @@ export async function pullProjectFromDisk(project, onProgress = null) {
   await insertNodes('manuscript', null, pulled.manuscript);
   await insertNodes('reference', null, pulled.reference);
 
-  // Update project title/author if manifest provided them
-  if (pulled.manifest && (pulled.manifest.title || pulled.manifest.author)) {
+  // Update project title/author/settings if manifest provided them
+  if (pulled.manifest && (pulled.manifest.title || pulled.manifest.author || pulled.manifest.settings)) {
     const updatedProj = {
       ...project,
       title: pulled.manifest.title || project.title,
-      author: pulled.manifest.author || project.author
+      author: pulled.manifest.author || project.author,
+      settings: pulled.manifest.settings
+        ? { ...(project.settings || {}), ...pulled.manifest.settings }
+        : project.settings
     };
     await updateProject(updatedProj);
   }

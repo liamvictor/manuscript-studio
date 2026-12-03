@@ -140,6 +140,14 @@ const compiledHtml = compileManuscript({
 });
 assert(compiledHtml.includes('<h1 class="book-title">The Shadow of St. Jude’s</h1>'), 'HTML book title missing');
 assert(compiledHtml.includes('Julian looked down.'), 'HTML scene text missing');
+assert(compiledHtml.includes('text-indent: 0;'), 'Paragraph indent should default to off in compiled HTML');
+
+const compiledIndentedHtml = compileManuscript({
+  project: { ...mockProject, settings: { paragraph_indent: true } },
+  selectedItems: mockItems,
+  format: 'html'
+});
+assert(compiledIndentedHtml.includes('text-indent: 1.5em;'), 'Paragraph indent should apply when enabled in project settings');
 
 console.log('✓ Compiler tests passed');
 

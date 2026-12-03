@@ -94,7 +94,12 @@ export async function createProject(project) {
     author: project.author || 'Author',
     created_at: project.created_at || now,
     updated_at: project.updated_at || now,
-    settings: project.settings || { target_words: 50000, theme: 'light' }
+    settings: {
+      target_words: 50000,
+      theme: 'light',
+      paragraph_indent: false,
+      ...(project.settings || {})
+    }
   };
 
   return new Promise((resolve, reject) => {
@@ -578,7 +583,8 @@ export async function createExampleProject(customId = null) {
     author: 'Your Name',
     settings: {
       target_words: 50000,
-      theme: 'light'
+      theme: 'light',
+      paragraph_indent: false
     }
   });
 

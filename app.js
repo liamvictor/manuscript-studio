@@ -68,7 +68,7 @@ import {
 } from './compiler.js';
 
 // Application Version (displayed in the top navigation bar)
-export const APP_VERSION = '1.3.1';
+export const APP_VERSION = '1.3.2';
 
 // Application State
 const state = {
@@ -194,6 +194,11 @@ window.addEventListener('DOMContentLoaded', async () => {
   await loadProject(initialProject.id);
 });
 
+function applyProjectSettings(project) {
+  const indentEnabled = Boolean(project?.settings?.paragraph_indent);
+  document.documentElement.style.setProperty('--editor-paragraph-indent', indentEnabled ? '1.8em' : '0');
+}
+
 function applyTheme(theme) {
   state.theme = theme;
   document.documentElement.setAttribute('data-theme', theme);
@@ -285,6 +290,7 @@ async function loadProject(projectId) {
 
   state.currentProject = project;
   document.getElementById('active-project-title').textContent = project.title;
+  applyProjectSettings(project);
 
   await refreshNavigatorItems();
 
@@ -1158,6 +1164,7 @@ async function openRenameProjectModal(projectId) {
   if (!proj) return;
 
   const safeVal = (s = '') => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const indentChecked = Boolean(proj.settings?.paragraph_indent);
   const bodyHtml = `
     <div style="font-size: 0.9rem;">
       <div class="form-group">
@@ -1168,34 +1175,45 @@ async function openRenameProjectModal(projectId) {
         <label for="rename-project-author-input">Author</label>
         <input type="text" id="rename-project-author-input" class="form-control" value="${safeVal(proj.author || '')}" placeholder="Author name" />
       </div>
+      <div class="form-group" style="display: flex; align-items: center; gap: 8px; margin-top: 14px;">
+        <input type="checkbox" id="rename-project-indent-chk" ${indentChecked ? 'checked' : ''} />
+        <label for="rename-project-indent-chk" style="margin: 0; cursor: pointer;">Indent first line of paragraphs (book style)</label>
+      </div>
     </div>
   `;
 
   const saveRename = async () => {
     const titleInput = document.getElementById('rename-project-title-input');
     const authorInput = document.getElementById('rename-project-author-input');
+    const indentInput = document.getElementById('rename-project-indent-chk');
     const newTitle = titleInput.value.trim();
     if (!newTitle) {
       titleInput.focus();
       return;
     }
     const newAuthor = authorInput.value.trim() || 'Author';
+    const paragraphIndent = Boolean(indentInput?.checked);
     const updated = await updateProject({
       ...proj,
       title: newTitle,
-      author: newAuthor
+      author: newAuthor,
+      settings: {
+        ...(proj.settings || {}),
+        paragraph_indent: paragraphIndent
+      }
     });
 
     if (state.currentProject && state.currentProject.id === updated.id) {
       state.currentProject = updated;
       document.getElementById('active-project-title').textContent = updated.title;
+      applyProjectSettings(updated);
       triggerAutoGitSync();
     }
 
     openProjectModal();
   };
 
-  renderModal('Rename Project', bodyHtml, [
+  renderModal('Project Settings', bodyHtml, [
     {
       label: 'Back',
       primary: false,
@@ -1246,7 +1264,7 @@ async function openProjectModal() {
         </div>
         <div style="display: flex; gap: 6px;">
           ${!isActive ? `<button class="nav-btn" data-switch-id="${p.id}">Switch</button>` : ''}
-          <button class="icon-btn" data-rename-id="${p.id}" title="Rename project / edit author">✏️</button>
+          <button class="icon-btn" data-rename-id="${p.id}" title="Project settings / rename">✏️</button>
           <button class="icon-btn" data-export-id="${p.id}" title="Export JSON backup">💾</button>
           ${projects.length > 1 ? `<button class="icon-btn" data-del-id="${p.id}" title="Delete project">🗑️</button>` : ''}
         </div>
@@ -1266,6 +1284,10 @@ async function openProjectModal() {
       <label>Author</label>
       <input type="text" id="new-project-author-input" class="form-control" placeholder="e.g., Your Name" value="${state.currentProject.author || ''}" />
     </div>
+    <div class="form-group" style="display: flex; align-items: center; gap: 8px;">
+      <input type="checkbox" id="new-project-indent-chk" />
+      <label for="new-project-indent-chk" style="margin: 0; cursor: pointer;">Indent first line of paragraphs (book style)</label>
+    </div>
   `;
 
   renderModal('Manage Projects', listHtml, [
@@ -1284,10 +1306,19 @@ async function openProjectModal() {
       onClick: async () => {
         const titleInput = document.getElementById('new-project-title-input');
         const authorInput = document.getElementById('new-project-author-input');
+        const indentInput = document.getElementById('new-project-indent-chk');
         const title = titleInput.value.trim() || 'Untitled Book';
         const author = authorInput.value.trim() || 'Author';
 
-        const newProj = await createProject({ title, author });
+        const newProj = await createProject({
+          title,
+          author,
+          settings: {
+            target_words: 50000,
+            theme: state.theme || 'light',
+            paragraph_indent: Boolean(indentInput?.checked)
+          }
+        });
         // Create initial chapter and scene
         const chap = await createItem({
           projectId: newProj.id,
@@ -2217,6 +2248,11 @@ function openTypographyModal() {
         </div>
       </div>
 
+      <div class="form-group" style="display: flex; align-items: center; gap: 8px; margin-top: 14px;">
+        <input type="checkbox" id="chk-project-paragraph-indent" ${state.currentProject?.settings?.paragraph_indent ? 'checked' : ''} />
+        <label for="chk-project-paragraph-indent" style="margin: 0; cursor: pointer;">Indent first line of paragraphs (this project only)</label>
+      </div>
+
       <!-- Live Interactive Preview -->
       <div class="typography-preview-card">
         <div class="typography-preview-title">Live Preview</div>
@@ -2249,6 +2285,7 @@ function openTypographyModal() {
       preview.style.fontFamily = FONT_MAP.editor[state.typography.editorFont] || FONT_MAP.editor.mono;
       preview.style.fontSize = `${state.typography.editorFontSize}px`;
       preview.style.lineHeight = state.typography.editorLineHeight;
+      preview.style.textIndent = state.currentProject?.settings?.paragraph_indent ? '1.8em' : '0';
     }
   };
 
@@ -2344,6 +2381,24 @@ function openTypographyModal() {
       updatePreview();
     });
   });
+
+  // Per-Project Paragraph Indent Toggle
+  const indentChk = document.getElementById('chk-project-paragraph-indent');
+  if (indentChk && state.currentProject) {
+    indentChk.addEventListener('change', async () => {
+      const updated = await updateProject({
+        ...state.currentProject,
+        settings: {
+          ...(state.currentProject.settings || {}),
+          paragraph_indent: Boolean(indentChk.checked)
+        }
+      });
+      state.currentProject = updated;
+      applyProjectSettings(updated);
+      updatePreview();
+      triggerAutoGitSync();
+    });
+  }
 
   updatePreview();
 }

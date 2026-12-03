@@ -743,12 +743,15 @@ export async function pullProjectFromGitHub(
   await insertNodes('manuscript', null, trees.manuscript);
   await insertNodes('reference', null, trees.reference);
 
-  // Update project title/author if manifest provided them
-  if (manifest && (manifest.title || manifest.author)) {
+  // Update project title/author/settings if manifest provided them
+  if (manifest && (manifest.title || manifest.author || manifest.settings)) {
     const updatedProj = {
       ...project,
       title: manifest.title || project.title,
-      author: manifest.author || project.author
+      author: manifest.author || project.author,
+      settings: manifest.settings
+        ? { ...(project.settings || {}), ...manifest.settings }
+        : project.settings
     };
     await updateProject(updatedProj);
   }

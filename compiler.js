@@ -49,7 +49,10 @@ export function compileManuscript({
   } else if (format === 'text') {
     return compilePlainText(title, author, totalWords, selectedItems, options);
   } else if (format === 'html' || format === 'pdf') {
-    return compileHtml(title, author, totalWords, selectedItems, options, format === 'pdf');
+    const paragraphIndent = options.paragraphIndent !== undefined
+      ? Boolean(options.paragraphIndent)
+      : Boolean(project?.settings?.paragraph_indent);
+    return compileHtml(title, author, totalWords, selectedItems, { ...options, paragraphIndent }, format === 'pdf');
   }
 
   throw new Error(`Unsupported format: ${format}`);
@@ -243,7 +246,7 @@ function compileHtml(title, author, totalWords, items, options, forPdf = false) 
     p {
       margin: 0 0 1.2em 0;
       text-align: justify;
-      text-indent: 1.5em;
+      text-indent: ${options.paragraphIndent ? '1.5em' : '0'};
     }
 
     /* First paragraph after heading has no indent */
