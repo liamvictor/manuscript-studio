@@ -4,7 +4,7 @@
 
 import assert from 'node:assert';
 import fs from 'node:fs';
-import { markdownToHtml, calculateWordCount, calculateStats, sanitizeUrl, normaliseInputUrl, renderDocMarkdown } from './editor.js';
+import { markdownToHtml, calculateWordCount, calculateStats, sanitizeUrl, normaliseInputUrl, renderDocMarkdown, applyMarkdownCommand } from './editor.js';
 import { rtfToMarkdown, parseMarkdownToTree, parseManuscriptFolderFiles, importProjectFromJson } from './importer.js';
 import {
   slugify,
@@ -67,6 +67,32 @@ assert.strictEqual(normaliseInputUrl('example.com/notes'), 'https://example.com/
 assert.strictEqual(normaliseInputUrl('javascript:alert(1)'), null);
 assert.strictEqual(calculateWordCount('Read [my guide](https://example.com/very/long/url) now.'), 4);
 console.log('✓ Link parsing, auto-linking, and sanitisation tests passed');
+
+// 3c. Raw Markdown formatting helper tests
+const boldRes = applyMarkdownCommand('Hello world', 6, 11, 'bold');
+assert.strictEqual(boldRes.text, 'Hello **world**');
+const unboldRes = applyMarkdownCommand(boldRes.text, boldRes.selStart, boldRes.selEnd, 'bold');
+assert.strictEqual(unboldRes.text, 'Hello world', 'Bold command should toggle off when already wrapped');
+
+const italicRes = applyMarkdownCommand('Hello world', 0, 5, 'italic');
+assert.strictEqual(italicRes.text, '*Hello* world');
+
+const h2Res = applyMarkdownCommand('Section Title\nBody', 3, 3, 'heading', '2');
+assert.strictEqual(h2Res.text, '## Section Title\nBody');
+const h1Res = applyMarkdownCommand(h2Res.text, 5, 5, 'heading', '1');
+assert.strictEqual(h1Res.text, '# Section Title\nBody', 'Heading should replace existing heading level');
+const paraRes = applyMarkdownCommand(h1Res.text, 5, 5, 'paragraph');
+assert.strictEqual(paraRes.text, 'Section Title\nBody');
+
+const ulRes = applyMarkdownCommand('One\nTwo', 0, 7, 'insertUnorderedList');
+assert.strictEqual(ulRes.text, '- One\n- Two');
+const olRes = applyMarkdownCommand('One\nTwo', 0, 7, 'insertOrderedList');
+assert.strictEqual(olRes.text, '1. One\n2. Two');
+const quoteRes = applyMarkdownCommand('Quoted line', 0, 11, 'blockquote');
+assert.strictEqual(quoteRes.text, '> Quoted line');
+const divRes = applyMarkdownCommand('Para one', 8, 8, 'scene-divider');
+assert.strictEqual(divRes.text, 'Para one\n\n***\n');
+console.log('✓ Raw Markdown formatting command tests passed');
 
 // 4. RTF to Markdown
 const rtfSample = '{\\rtf1\\ansi\\ansicpg1252\\deff0{\\fonttbl{\\f0\\fnil Georgia;}}\\pard\\b Chapter One\\b0\\par\\par The cold mist enveloped London.\\par}';

@@ -47,8 +47,8 @@ Each project is structured into three primary root sections:
 
 ## 3. Writing, Continuous View & Split Screen
 
-### Distraction-Free WYSIWYG Editor
-The editor offers rich-text convenience with plain Markdown fidelity:
+### Distraction-Free WYSIWYG & Raw Markdown Editor
+The editor offers both a rich-text **WYSIWYG** view and a **Raw Markdown** source view—switch between them at any time using the **`WYSIWYG | Markdown`** toggle on the right of the editor toolbar (or press `Ctrl+Shift+M` / `Cmd+Shift+M`). In Split Screen, each pane can even be switched independently.
 * **Bold:** `Ctrl+B` (or `Cmd+B`)
 * **Italic:** `Ctrl+I` (or `Cmd+I`)
 * **Headings:** `Ctrl+1`, `Ctrl+2`, `Ctrl+3`
@@ -185,6 +185,7 @@ When you are ready to share or publish your manuscript:
 | :--- | :--- |
 | **New Page** | `Ctrl + N` (or `Cmd + N`) |
 | **Toggle Split-Screen** | `Ctrl + \` (or `Cmd + \`) |
+| **Toggle WYSIWYG / Raw Markdown** | `Ctrl + Shift + M` (or `Cmd + Shift + M`) |
 | **Bold** | `Ctrl + B` (or `Cmd + B`) |
 | **Italic** | `Ctrl + I` (or `Cmd + I`) |
 | **Underline** | `Ctrl + U` (or `Cmd + U`) |

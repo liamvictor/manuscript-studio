@@ -513,6 +513,41 @@ html, body {
   margin: 0 4px;
 }
 
+/* WYSIWYG / Raw Markdown Segmented Switch */
+.editor-mode-switch {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.mode-switch-btn {
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  padding: 3px 9px;
+  font-family: var(--font-ui);
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.mode-switch-btn:hover {
+  color: var(--text-main);
+}
+
+.mode-switch-btn.active {
+  background: var(--accent-color);
+  color: #ffffff;
+  box-shadow: var(--shadow-sm);
+}
+
 /* Editor Scroll Area */
 .editor-scroll-container {
   flex: 1;
@@ -606,6 +641,37 @@ html, body {
 
 .writing-canvas a:hover {
   color: var(--accent-hover);
+}
+
+/* Raw Markdown Source Textarea */
+.writing-canvas.raw-markdown-mode {
+  min-height: 75vh;
+}
+
+.raw-markdown-textarea {
+  width: 100%;
+  min-height: 72vh;
+  border: none;
+  outline: none;
+  resize: none;
+  overflow: hidden;
+  background: transparent;
+  color: var(--text-main);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-editor);
+  line-height: var(--line-height-editor);
+  tab-size: 4;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+}
+
+.raw-markdown-textarea::placeholder {
+  color: var(--text-subtle);
+}
+
+.continuous-raw-textarea {
+  min-height: 140px;
+  padding: 6px 0;
 }
 
 /* Floating Link Action Popover */

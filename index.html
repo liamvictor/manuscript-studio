@@ -18,7 +18,7 @@
         <div class="brand-badge" id="brand-logo-btn" title="Manuscript Studio">
           <img src="icon.svg" alt="Manuscript Logo" class="brand-icon" />
           <span>Manuscript</span>
-          <span class="app-version-badge" id="app-version-badge" title="Installed version">v1.2.1</span>
+          <span class="app-version-badge" id="app-version-badge" title="Installed version">v1.3.0</span>
         </div>
         <button class="project-selector-btn" id="project-selector-btn" title="Switch or manage projects">
           <span id="active-project-title">Example Manuscript</span>
@@ -163,6 +163,10 @@
             <div class="tool-divider"></div>
             <button class="tool-btn font-quick-btn" id="btn-quick-font-dec-primary" title="Decrease editor font size (Ctrl+-)" style="font-weight: 700;">A−</button>
             <button class="tool-btn font-quick-btn" id="btn-quick-font-inc-primary" title="Increase editor font size (Ctrl++)" style="font-weight: 700;">A+</button>
+            <div class="editor-mode-switch" role="group" aria-label="Editor mode">
+              <button type="button" class="mode-switch-btn active" data-editor-mode="wysiwyg" aria-pressed="true" title="Visual WYSIWYG editor (Ctrl+Shift+M)">WYSIWYG</button>
+              <button type="button" class="mode-switch-btn" data-editor-mode="markdown" aria-pressed="false" title="Edit raw Markdown source (Ctrl+Shift+M)">Markdown</button>
+            </div>
           </div>
 
           <!-- Scrollable Canvas -->
@@ -199,6 +203,10 @@
             <div class="tool-divider"></div>
             <button class="tool-btn font-quick-btn" id="btn-quick-font-dec-secondary" title="Decrease editor font size" style="font-weight: 700;">A−</button>
             <button class="tool-btn font-quick-btn" id="btn-quick-font-inc-secondary" title="Increase editor font size" style="font-weight: 700;">A+</button>
+            <div class="editor-mode-switch" role="group" aria-label="Secondary editor mode">
+              <button type="button" class="mode-switch-btn active" data-editor-mode="wysiwyg" aria-pressed="true" title="Visual WYSIWYG editor (Ctrl+Shift+M)">WYSIWYG</button>
+              <button type="button" class="mode-switch-btn" data-editor-mode="markdown" aria-pressed="false" title="Edit raw Markdown source (Ctrl+Shift+M)">Markdown</button>
+            </div>
           </div>
 
           <!-- Secondary Scrollable Canvas -->

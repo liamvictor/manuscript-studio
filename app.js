@@ -67,7 +67,7 @@ import {
 } from './compiler.js';
 
 // Application Version (displayed in the top navigation bar)
-export const APP_VERSION = '1.2.1';
+export const APP_VERSION = '1.3.0';
 
 // Application State
 const state = {
@@ -80,6 +80,7 @@ const state = {
   expandedFolderIds: new Set(),
   searchQuery: '',
   theme: localStorage.getItem('manuscript_theme') || 'light',
+  editorMode: localStorage.getItem('manuscript_editor_mode') === 'markdown' ? 'markdown' : 'wysiwyg',
   typography: null
 };
 
@@ -209,6 +210,11 @@ function initEditors() {
   primaryEditor = new EditorInstance({
     containerEl: canvasPrimary,
     toolbarEl: toolbarPrimary,
+    initialMode: state.editorMode,
+    onModeChange: (mode) => {
+      state.editorMode = mode;
+      localStorage.setItem('manuscript_editor_mode', mode);
+    },
     onSave: async (saveData) => {
       await handleEditorSave(saveData);
     },
@@ -228,6 +234,7 @@ function initEditors() {
   secondaryEditor = new EditorInstance({
     containerEl: canvasSecondary,
     toolbarEl: toolbarSecondary,
+    initialMode: state.editorMode,
     onSave: async (saveData) => {
       await handleEditorSave(saveData);
     },
@@ -239,12 +246,12 @@ function initEditors() {
     }
   });
 
-  // Track active pane on click/focus
-  canvasPrimary.addEventListener('focus', () => {
+  // Track active pane on click/focus (use focusin so nested raw textareas & continuous bodies bubble)
+  canvasPrimary.addEventListener('focusin', () => {
     state.activePaneTarget = 'primary';
     highlightActivePane();
   });
-  canvasSecondary.addEventListener('focus', () => {
+  canvasSecondary.addEventListener('focusin', () => {
     state.activePaneTarget = 'secondary';
     highlightActivePane();
   });
@@ -683,6 +690,9 @@ export async function selectItem(itemId, targetPane = 'primary') {
   }
 
   const editor = targetPane === 'primary' ? primaryEditor : secondaryEditor;
+  if (editor && editor.saveTimeout) {
+    editor.saveNow();
+  }
   const iconEl = document.getElementById(`${targetPane}-item-icon`);
   const titleEl = document.getElementById(`${targetPane}-item-title`);
   const modeBadgeEl = document.getElementById(`${targetPane}-pane-mode`);
@@ -1075,6 +1085,12 @@ function setupKeyboardShortcuts() {
     if (modifier && e.key === '\\') {
       e.preventDefault();
       toggleSplitScreen();
+    } else if (modifier && e.shiftKey && (e.key === 'm' || e.key === 'M')) {
+      e.preventDefault();
+      const targetEditor = state.activePaneTarget === 'secondary' && state.splitActive
+        ? secondaryEditor
+        : primaryEditor;
+      if (targetEditor) targetEditor.toggleMode();
     } else if (modifier && (e.key === 'n' || e.key === 'N') && !e.shiftKey) {
       e.preventDefault();
       document.getElementById('btn-add-page').click();

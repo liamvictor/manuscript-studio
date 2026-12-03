@@ -542,7 +542,98 @@ export function calculateStats(textOrHtml = '') {
 }
 
 // -------------------------------------------------------------
-// WYSIWYG Editor Instance Manager
+// Pure Raw Markdown Formatting Helper (Exported for Unit Testing)
+// -------------------------------------------------------------
+
+export function applyMarkdownCommand(text = '', selStart = 0, selEnd = 0, cmd = '', value = null) {
+  const src = String(text);
+  const start = Math.max(0, Math.min(selStart, src.length));
+  const end = Math.max(start, Math.min(selEnd, src.length));
+  const selected = src.slice(start, end);
+
+  const wrapInline = (prefix, suffix, placeholder) => {
+    // Toggle off if already wrapped immediately around selection
+    if (
+      start >= prefix.length &&
+      src.slice(start - prefix.length, start) === prefix &&
+      src.slice(end, end + suffix.length) === suffix
+    ) {
+      const nextText = src.slice(0, start - prefix.length) + selected + src.slice(end + suffix.length);
+      return {
+        text: nextText,
+        selStart: start - prefix.length,
+        selEnd: end - prefix.length
+      };
+    }
+
+    const inner = selected || placeholder;
+    const inserted = `${prefix}${inner}${suffix}`;
+    const nextText = src.slice(0, start) + inserted + src.slice(end);
+    return {
+      text: nextText,
+      selStart: start + prefix.length,
+      selEnd: start + prefix.length + inner.length
+    };
+  };
+
+  const transformLines = (mapper) => {
+    const lineStart = src.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+    const nextNl = src.indexOf('\n', end);
+    const lineEnd = nextNl === -1 ? src.length : nextNl;
+    const block = src.slice(lineStart, lineEnd);
+    const lines = block.split('\n');
+    const updatedBlock = lines.map((line, idx) => mapper(line, idx)).join('\n');
+    const nextText = src.slice(0, lineStart) + updatedBlock + src.slice(lineEnd);
+    return {
+      text: nextText,
+      selStart: lineStart,
+      selEnd: lineStart + updatedBlock.length
+    };
+  };
+
+  switch (cmd) {
+    case 'bold':
+      return wrapInline('**', '**', 'bold text');
+    case 'italic':
+      return wrapInline('*', '*', 'italic text');
+    case 'strikeThrough':
+      return wrapInline('~~', '~~', 'strikethrough');
+    case 'underline':
+      return wrapInline('<u>', '</u>', 'underlined text');
+    case 'heading': {
+      const level = Math.max(1, Math.min(6, parseInt(value, 10) || 1));
+      const hashes = '#'.repeat(level) + ' ';
+      return transformLines((line) => `${hashes}${line.replace(/^#{1,6}\s+/, '')}`);
+    }
+    case 'paragraph':
+      return transformLines((line) =>
+        line
+          .replace(/^#{1,6}\s+/, '')
+          .replace(/^>\s?/, '')
+          .replace(/^[-*+]\s+/, '')
+          .replace(/^\d+\.\s+/, '')
+      );
+    case 'blockquote':
+      return transformLines((line) => (line.startsWith('> ') ? line.slice(2) : `> ${line}`));
+    case 'insertUnorderedList':
+      return transformLines((line) => (/^[-*+]\s+/.test(line) ? line.replace(/^[-*+]\s+/, '') : `- ${line}`));
+    case 'insertOrderedList':
+      return transformLines((line, idx) => (/^\d+\.\s+/.test(line) ? line.replace(/^\d+\.\s+/, '') : `${idx + 1}. ${line}`));
+    case 'scene-divider': {
+      const prefix = start > 0 && src[start - 1] !== '\n' ? '\n\n' : (start > 1 && src[start - 2] !== '\n' ? '\n' : '');
+      const suffix = end < src.length && src[end] !== '\n' ? '\n\n' : '\n';
+      const inserted = `${prefix}***${suffix}`;
+      const nextText = src.slice(0, start) + inserted + src.slice(end);
+      const caret = start + inserted.length;
+      return { text: nextText, selStart: caret, selEnd: caret };
+    }
+    default:
+      return { text: src, selStart: start, selEnd: end };
+  }
+}
+
+// -------------------------------------------------------------
+// WYSIWYG & Raw Markdown Editor Instance Manager
 // -------------------------------------------------------------
 
 export class EditorInstance {
@@ -552,6 +643,8 @@ export class EditorInstance {
     onSave,
     onStatsChange,
     onRequestLink,
+    onModeChange = null,
+    initialMode = 'wysiwyg',
     debounceMs = 600
   }) {
     this.containerEl = containerEl;
@@ -559,6 +652,8 @@ export class EditorInstance {
     this.onSave = onSave;
     this.onStatsChange = onStatsChange;
     this.onRequestLink = onRequestLink;
+    this.onModeChange = onModeChange;
+    this.mode = initialMode === 'markdown' ? 'markdown' : 'wysiwyg';
     this.debounceMs = debounceMs;
 
     this.activeItem = null;
@@ -566,12 +661,15 @@ export class EditorInstance {
     this.isContinuous = false;
     this.continuousDocs = [];
     this.linkPopoverEl = null;
+    this.lastFocusedTextarea = null;
 
     this.setupListeners();
+    this.syncToolbarModeButtons();
   }
 
   setupListeners() {
     this.containerEl.addEventListener('input', () => {
+      if (this.mode === 'markdown') return; // Handled directly by raw textarea listeners
       this.hideLinkPopover();
       this.handleInput();
     });
@@ -581,10 +679,12 @@ export class EditorInstance {
     });
 
     this.containerEl.addEventListener('paste', (e) => {
+      if (this.mode === 'markdown') return; // Let native plain-text paste handle raw Markdown
       this.handlePaste(e);
     });
 
     this.containerEl.addEventListener('click', (e) => {
+      if (this.mode === 'markdown') return;
       const anchor = e.target.closest('a[href]');
       if (anchor && this.containerEl.contains(anchor)) {
         const safeUrl = sanitizeUrl(anchor.getAttribute('href') || '');
@@ -621,6 +721,14 @@ export class EditorInstance {
       });
 
       this.toolbarEl.addEventListener('click', (e) => {
+        const modeBtn = e.target.closest('button[data-editor-mode]');
+        if (modeBtn) {
+          e.preventDefault();
+          const nextMode = modeBtn.getAttribute('data-editor-mode');
+          this.setMode(nextMode);
+          return;
+        }
+
         const btn = e.target.closest('button[data-cmd]');
         if (!btn) return;
         e.preventDefault();
@@ -629,6 +737,69 @@ export class EditorInstance {
         this.executeCommand(cmd, val);
       });
     }
+  }
+
+  getMode() {
+    return this.mode;
+  }
+
+  syncToolbarModeButtons() {
+    if (!this.toolbarEl) return;
+    this.toolbarEl.querySelectorAll('button[data-editor-mode]').forEach(btn => {
+      const isActive = btn.getAttribute('data-editor-mode') === this.mode;
+      btn.classList.toggle('active', isActive);
+      btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+    });
+  }
+
+  setMode(nextMode) {
+    const targetMode = nextMode === 'markdown' ? 'markdown' : 'wysiwyg';
+    if (targetMode === this.mode) {
+      this.syncToolbarModeButtons();
+      return;
+    }
+
+    // Flush current content from active DOM/textarea before re-rendering in the new mode
+    if (this.activeItem) {
+      this.saveNow();
+    }
+
+    this.mode = targetMode;
+    this.syncToolbarModeButtons();
+
+    if (this.isContinuous && this.activeItem) {
+      this.loadContinuousView(this.activeItem, this.continuousDocs);
+    } else if (this.activeItem) {
+      this.loadDocument(this.activeItem);
+    } else {
+      this.containerEl.classList.toggle('raw-markdown-mode', this.mode === 'markdown');
+    }
+
+    if (this.onModeChange) {
+      this.onModeChange(this.mode);
+    }
+  }
+
+  toggleMode() {
+    this.setMode(this.mode === 'markdown' ? 'wysiwyg' : 'markdown');
+  }
+
+  getActiveTextarea() {
+    const active = document.activeElement;
+    if (active && active.tagName === 'TEXTAREA' && this.containerEl.contains(active)) {
+      return active;
+    }
+    if (this.lastFocusedTextarea && this.containerEl.contains(this.lastFocusedTextarea)) {
+      return this.lastFocusedTextarea;
+    }
+    return this.containerEl.querySelector('textarea.raw-markdown-textarea');
+  }
+
+  autoResizeTextarea(textarea) {
+    if (!textarea) return;
+    const minHeight = this.isContinuous ? 140 : Math.round(window.innerHeight * 0.72);
+    textarea.style.height = 'auto';
+    textarea.style.height = `${Math.max(textarea.scrollHeight + 4, minHeight)}px`;
   }
 
   getActiveAnchor() {
@@ -650,6 +821,27 @@ export class EditorInstance {
 
   requestLinkDialog(existingAnchor = null) {
     this.hideLinkPopover();
+
+    if (this.mode === 'markdown') {
+      const textarea = this.getActiveTextarea();
+      if (!textarea) return;
+      const start = textarea.selectionStart ?? textarea.value.length;
+      const end = textarea.selectionEnd ?? textarea.value.length;
+      const selectedText = textarea.value.slice(start, end);
+      const initialUrl = /^https?:\/\//i.test(selectedText.trim()) ? selectedText.trim() : '';
+
+      if (this.onRequestLink) {
+        this.onRequestLink({
+          editor: this,
+          label: selectedText,
+          url: initialUrl,
+          existingAnchor: null,
+          savedRange: { isTextarea: true, textarea, start, end }
+        });
+      }
+      return;
+    }
+
     const anchor = existingAnchor || this.getActiveAnchor();
     const savedRange = this.captureSelectionRange();
     const selectedText = anchor
@@ -674,6 +866,23 @@ export class EditorInstance {
     const safeUrl = normaliseInputUrl(url);
     if (!safeUrl) return false;
     const linkLabel = (label || '').trim() || safeUrl;
+
+    if (this.mode === 'markdown') {
+      const textarea = (savedRange && savedRange.isTextarea && this.containerEl.contains(savedRange.textarea))
+        ? savedRange.textarea
+        : this.getActiveTextarea();
+      if (!textarea) return false;
+      const start = savedRange && savedRange.isTextarea ? savedRange.start : (textarea.selectionStart ?? textarea.value.length);
+      const end = savedRange && savedRange.isTextarea ? savedRange.end : (textarea.selectionEnd ?? textarea.value.length);
+      const mdLink = `[${linkLabel}](${safeUrl})`;
+      textarea.value = textarea.value.slice(0, start) + mdLink + textarea.value.slice(end);
+      const caret = start + mdLink.length;
+      textarea.focus();
+      textarea.setSelectionRange(caret, caret);
+      this.autoResizeTextarea(textarea);
+      this.handleInput();
+      return true;
+    }
 
     if (existingAnchor && this.containerEl.contains(existingAnchor)) {
       existingAnchor.setAttribute('href', safeUrl);
@@ -903,6 +1112,20 @@ export class EditorInstance {
       return;
     }
 
+    if (this.mode === 'markdown') {
+      const textarea = this.getActiveTextarea();
+      if (!textarea) return;
+      const start = textarea.selectionStart ?? textarea.value.length;
+      const end = textarea.selectionEnd ?? textarea.value.length;
+      const updated = applyMarkdownCommand(textarea.value, start, end, cmd, value);
+      textarea.value = updated.text;
+      textarea.focus();
+      textarea.setSelectionRange(updated.selStart, updated.selEnd);
+      this.autoResizeTextarea(textarea);
+      this.handleInput();
+      return;
+    }
+
     if (!this.isContinuous) {
       this.containerEl.focus();
     }
@@ -931,7 +1154,7 @@ export class EditorInstance {
       return;
     }
 
-    if (!modifier && !e.altKey && (e.key === ' ' || e.key === 'Enter')) {
+    if (this.mode !== 'markdown' && !modifier && !e.altKey && (e.key === ' ' || e.key === 'Enter')) {
       if (this.tryAutoConvertLinkBeforeCaret()) {
         this.handleInput();
       }
@@ -968,7 +1191,18 @@ export class EditorInstance {
       }
     } else if (e.key === 'Tab') {
       e.preventDefault();
-      document.execCommand('insertText', false, '    ');
+      if (this.mode === 'markdown') {
+        const textarea = this.getActiveTextarea();
+        if (textarea) {
+          const start = textarea.selectionStart ?? textarea.value.length;
+          const end = textarea.selectionEnd ?? textarea.value.length;
+          textarea.value = textarea.value.slice(0, start) + '    ' + textarea.value.slice(end);
+          textarea.setSelectionRange(start + 4, start + 4);
+          this.handleInput();
+        }
+      } else {
+        document.execCommand('insertText', false, '    ');
+      }
     }
   }
 
@@ -998,7 +1232,8 @@ export class EditorInstance {
       cards.forEach(card => {
         const body = card.querySelector('.continuous-body');
         if (body) {
-          const stats = calculateStats(body.innerText);
+          const textVal = body.tagName === 'TEXTAREA' ? body.value : body.innerText;
+          const stats = calculateStats(textVal);
           totalWords += stats.words;
           totalChars += stats.characters;
         }
@@ -1009,7 +1244,11 @@ export class EditorInstance {
         readingTimeMinutes: Math.ceil(totalWords / 225)
       });
     } else if (this.activeItem) {
-      const stats = calculateStats(this.containerEl.innerText);
+      const textarea = this.mode === 'markdown'
+        ? this.containerEl.querySelector('textarea.raw-markdown-textarea')
+        : null;
+      const textVal = textarea ? textarea.value : this.containerEl.innerText;
+      const stats = calculateStats(textVal);
       this.onStatsChange(stats);
     }
   }
@@ -1042,8 +1281,10 @@ export class EditorInstance {
         const docId = sec.getAttribute('data-id');
         const body = sec.querySelector('.continuous-body');
         if (docId && body) {
-          const md = htmlToMarkdown(body);
+          const md = body.tagName === 'TEXTAREA' ? body.value : htmlToMarkdown(body);
           updates.push({ id: docId, content: md });
+          const docRef = this.continuousDocs.find(d => d.id === docId);
+          if (docRef) docRef.content = md;
         }
       });
 
@@ -1052,7 +1293,10 @@ export class EditorInstance {
       }
       this.setSaveStatus('All changes saved');
     } else if (this.activeItem) {
-      const md = htmlToMarkdown(this.containerEl);
+      const textarea = this.mode === 'markdown'
+        ? this.containerEl.querySelector('textarea.raw-markdown-textarea')
+        : null;
+      const md = textarea ? textarea.value : htmlToMarkdown(this.containerEl);
       this.activeItem.content = md;
       if (this.onSave) {
         this.onSave({ isContinuous: false, item: this.activeItem });
@@ -1067,16 +1311,45 @@ export class EditorInstance {
     this.isContinuous = false;
     this.continuousDocs = [];
     this.activeItem = item;
+    this.lastFocusedTextarea = null;
 
     if (!item) {
+      this.containerEl.classList.remove('raw-markdown-mode');
       this.containerEl.innerHTML = '<div class="editor-empty-state"><p>No document selected. Choose a page from the Navigator on the left to begin writing.</p></div>';
       this.containerEl.removeAttribute('contenteditable');
       if (this.onStatsChange) this.onStatsChange({ words: 0, characters: 0, readingTimeMinutes: 0 });
       return;
     }
 
-    this.containerEl.setAttribute('contenteditable', 'true');
-    this.containerEl.innerHTML = markdownToHtml(item.content || '');
+    if (this.mode === 'markdown') {
+      this.containerEl.removeAttribute('contenteditable');
+      this.containerEl.classList.add('raw-markdown-mode');
+      this.containerEl.innerHTML = '';
+
+      const textarea = document.createElement('textarea');
+      textarea.className = 'raw-markdown-textarea';
+      textarea.setAttribute('spellcheck', 'true');
+      textarea.setAttribute('aria-label', 'Raw Markdown editor');
+      textarea.placeholder = 'Write raw Markdown here…';
+      textarea.value = item.content || '';
+
+      textarea.addEventListener('focus', () => {
+        this.lastFocusedTextarea = textarea;
+      });
+      textarea.addEventListener('input', () => {
+        this.autoResizeTextarea(textarea);
+        this.handleInput();
+      });
+
+      this.containerEl.appendChild(textarea);
+      this.lastFocusedTextarea = textarea;
+      this.autoResizeTextarea(textarea);
+    } else {
+      this.containerEl.classList.remove('raw-markdown-mode');
+      this.containerEl.setAttribute('contenteditable', 'true');
+      this.containerEl.innerHTML = markdownToHtml(item.content || '');
+    }
+
     this.updateStats();
     this.setSaveStatus('Saved');
   }
@@ -1087,8 +1360,10 @@ export class EditorInstance {
     this.isContinuous = true;
     this.continuousDocs = descendantDocs;
     this.activeItem = folder;
+    this.lastFocusedTextarea = null;
 
     if (!descendantDocs || descendantDocs.length === 0) {
+      this.containerEl.classList.remove('raw-markdown-mode');
       this.containerEl.removeAttribute('contenteditable');
       this.containerEl.innerHTML = `
         <div class="continuous-container">
@@ -1104,11 +1379,12 @@ export class EditorInstance {
     }
 
     this.containerEl.removeAttribute('contenteditable'); // Parent container shouldn't be editable directly
+    this.containerEl.classList.toggle('raw-markdown-mode', this.mode === 'markdown');
 
     let html = `
       <div class="continuous-container">
         <div class="continuous-folder-header">
-          <div class="continuous-badge">Continuous View</div>
+          <div class="continuous-badge">${this.mode === 'markdown' ? 'Continuous View · Raw Markdown' : 'Continuous View'}</div>
           <h2>${escapeHtml(folder.title)}</h2>
           <div class="continuous-meta">${descendantDocs.length} ${descendantDocs.length === 1 ? 'page' : 'pages'} stacked continuously</div>
         </div>
@@ -1116,17 +1392,29 @@ export class EditorInstance {
 
     descendantDocs.forEach((doc, idx) => {
       const stats = calculateStats(doc.content || '');
-      html += `
-        <div class="continuous-section" data-id="${doc.id}">
-          <div class="continuous-scene-divider">
-            <span class="scene-divider-label">${idx + 1}. ${escapeHtml(doc.title)}</span>
-            <span class="scene-divider-words">${stats.words} words</span>
+      if (this.mode === 'markdown') {
+        html += `
+          <div class="continuous-section" data-id="${doc.id}">
+            <div class="continuous-scene-divider">
+              <span class="scene-divider-label">${idx + 1}. ${escapeHtml(doc.title)}</span>
+              <span class="scene-divider-words">${stats.words} words</span>
+            </div>
+            <textarea class="continuous-body raw-markdown-textarea continuous-raw-textarea" data-doc-id="${doc.id}" spellcheck="true" aria-label="Raw Markdown for ${escapeAttr(doc.title)}"></textarea>
           </div>
-          <div class="continuous-body" contenteditable="true" data-doc-id="${doc.id}">
-            ${markdownToHtml(doc.content || '')}
+        `;
+      } else {
+        html += `
+          <div class="continuous-section" data-id="${doc.id}">
+            <div class="continuous-scene-divider">
+              <span class="scene-divider-label">${idx + 1}. ${escapeHtml(doc.title)}</span>
+              <span class="scene-divider-words">${stats.words} words</span>
+            </div>
+            <div class="continuous-body" contenteditable="true" data-doc-id="${doc.id}">
+              ${markdownToHtml(doc.content || '')}
+            </div>
           </div>
-        </div>
-      `;
+        `;
+      }
     });
 
     html += `</div>`;
@@ -1134,15 +1422,27 @@ export class EditorInstance {
 
     // Attach input listeners to each continuous-body
     const bodies = this.containerEl.querySelectorAll('.continuous-body');
-    bodies.forEach(body => {
+    bodies.forEach((body, idx) => {
+      if (body.tagName === 'TEXTAREA') {
+        body.value = descendantDocs[idx]?.content || '';
+        this.autoResizeTextarea(body);
+        body.addEventListener('focus', () => {
+          this.lastFocusedTextarea = body;
+        });
+      }
+
       body.addEventListener('input', () => {
+        if (body.tagName === 'TEXTAREA') {
+          this.autoResizeTextarea(body);
+        }
         this.handleInput();
         // Update individual section word count badge
         const parentSec = body.closest('.continuous-section');
         if (parentSec) {
           const badge = parentSec.querySelector('.scene-divider-words');
           if (badge) {
-            badge.textContent = `${calculateWordCount(body.innerText)} words`;
+            const textVal = body.tagName === 'TEXTAREA' ? body.value : body.innerText;
+            badge.textContent = `${calculateWordCount(textVal)} words`;
           }
         }
       });
