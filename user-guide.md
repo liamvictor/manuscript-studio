@@ -79,7 +79,7 @@ Personalise the visual environment to match your reading preferences:
 * Click the **Aa Fonts & Appearance** button in the top bar (or the **Aa** button in the Navigator header).
 * **Interface (UI) Font:** Choose between **System Sans (Default)**, **Modern Clean (Inter)**, **Book Serif**, **Humanist**, or **Monospace**.
 * **Interface Scale:** Adjust UI font size from 11&nbsp;px to 20&nbsp;px.
-* **Manuscript Font:** Select **Book Serif (Georgia / Garamond)**, **Modern Sans**, **Typewriter Monospace**, or **High Legibility (Atkinson Hyperlegible)**.
+* **Manuscript Font:** Select **Typewriter Monospace (Default)**, **Book Serif (Georgia / Garamond)**, **Modern Sans**, or **High Legibility (Atkinson Hyperlegible)**.
 * **Manuscript Font Size:** Adjust text size from 13&nbsp;px to 30&nbsp;px with quick `A−` / `A+` buttons or keyboard shortcuts (`Ctrl+=` / `Ctrl+-`).
 * **Line Spacing:** Choose between Compact (1.5), Standard (1.8), or Relaxed (2.1).
 * **Theme Toggle (🌙 / ☀️):** Switch between Light Studio and Dark Room colour palettes.

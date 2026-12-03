@@ -67,7 +67,7 @@ import {
 } from './compiler.js';
 
 // Application Version (displayed in the top navigation bar)
-export const APP_VERSION = '1.2.0';
+export const APP_VERSION = '1.2.1';
 
 // Application State
 const state = {
@@ -103,27 +103,31 @@ const FONT_MAP = {
 const typographyDefaults = {
   uiFont: 'system',
   uiFontSize: 15,
-  editorFont: 'serif',
-  editorFontSize: 20,
+  editorFont: 'mono',
+  editorFontSize: 18,
   editorLineHeight: 1.8
 };
 
 function getStoredTypography() {
   try {
-    const raw = localStorage.getItem('manuscript_typography_v3');
+    const raw = localStorage.getItem('manuscript_typography_v4');
     if (raw) return { ...typographyDefaults, ...JSON.parse(raw) };
 
-    const legacy = localStorage.getItem('manuscript_typography_v2') || localStorage.getItem('manuscript_typography');
+    const legacy =
+      localStorage.getItem('manuscript_typography_v3') ||
+      localStorage.getItem('manuscript_typography_v2') ||
+      localStorage.getItem('manuscript_typography');
     if (legacy) {
       const parsed = JSON.parse(legacy);
       const migrated = {
         ...typographyDefaults,
         ...parsed,
-        uiFont: 'system', // Default interface font is sans-serif
+        uiFont: parsed.uiFont || 'system',
         uiFontSize: parsed.uiFontSize || 15,
-        editorFontSize: parsed.editorFontSize || 20
+        editorFont: 'mono', // Default editor pane font is fixed-width Typewriter
+        editorFontSize: parsed.editorFontSize || 18
       };
-      localStorage.setItem('manuscript_typography_v3', JSON.stringify(migrated));
+      localStorage.setItem('manuscript_typography_v4', JSON.stringify(migrated));
       return migrated;
     }
   } catch (e) {
@@ -136,11 +140,11 @@ state.typography = getStoredTypography();
 
 export function applyTypography(settings = {}) {
   state.typography = { ...state.typography, ...settings };
-  localStorage.setItem('manuscript_typography_v3', JSON.stringify(state.typography));
+  localStorage.setItem('manuscript_typography_v4', JSON.stringify(state.typography));
 
   const root = document.documentElement;
   const uiFontVal = FONT_MAP.ui[state.typography.uiFont] || FONT_MAP.ui.system;
-  const editorFontVal = FONT_MAP.editor[state.typography.editorFont] || FONT_MAP.editor.serif;
+  const editorFontVal = FONT_MAP.editor[state.typography.editorFont] || FONT_MAP.editor.mono;
 
   root.style.setProperty('--font-ui', uiFontVal);
   root.style.setProperty('--font-size-ui', `${state.typography.uiFontSize}px`);
@@ -2029,9 +2033,9 @@ function openTypographyModal() {
   ];
 
   const editorFonts = [
+    { key: 'mono', name: 'Typewriter (Default)', sample: 'Gg', font: FONT_MAP.editor.mono },
     { key: 'serif', name: 'Book Serif', sample: 'Gg', font: FONT_MAP.editor.serif },
     { key: 'sans', name: 'Modern Sans', sample: 'Gg', font: FONT_MAP.editor.sans },
-    { key: 'mono', name: 'Typewriter', sample: 'Gg', font: FONT_MAP.editor.mono },
     { key: 'dyslexic', name: 'High Legibility', sample: 'Gg', font: FONT_MAP.editor.dyslexic }
   ];
 
@@ -2139,7 +2143,7 @@ function openTypographyModal() {
   const updatePreview = () => {
     const preview = document.getElementById('modal-live-preview');
     if (preview) {
-      preview.style.fontFamily = FONT_MAP.editor[state.typography.editorFont] || FONT_MAP.editor.serif;
+      preview.style.fontFamily = FONT_MAP.editor[state.typography.editorFont] || FONT_MAP.editor.mono;
       preview.style.fontSize = `${state.typography.editorFontSize}px`;
       preview.style.lineHeight = state.typography.editorLineHeight;
     }
