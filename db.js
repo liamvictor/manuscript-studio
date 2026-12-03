@@ -421,9 +421,7 @@ export async function duplicateItem(itemId) {
   const allItems = await getItemsByProject(source.project_id);
   const siblings = allItems.filter(i => i.parent_id === source.parent_id && i.root_type === source.root_type);
 
-  const cloneMap = new Map();
   const newRootId = `item_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-  cloneMap.set(source.id, newRootId);
 
   const clonedRoot = {
     ...source,
@@ -441,7 +439,6 @@ export async function duplicateItem(itemId) {
     const children = allItems.filter(i => i.parent_id === parentId);
     for (const child of children) {
       const newChildId = `item_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-      cloneMap.set(child.id, newChildId);
       toCreate.push({
         ...child,
         id: newChildId,

@@ -3,7 +3,7 @@
  * Stitches chapters and scenes into Markdown, Plain Text, HTML, and Print/PDF.
  */
 
-import { calculateWordCount, calculateStats, markdownToHtml } from './editor.js';
+import { calculateWordCount, markdownToHtml } from './editor.js';
 
 export function getFlattenedManuscriptItems(items) {
   const manuscriptItems = items.filter(i => i.root_type === 'manuscript');

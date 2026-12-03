@@ -425,8 +425,6 @@ export function htmlToMarkdown(htmlOrNode) {
     container = htmlOrNode;
   }
 
-  const parts = [];
-
   function processNode(node) {
     if (!node) return '';
 

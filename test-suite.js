@@ -4,7 +4,7 @@
 
 import assert from 'node:assert';
 import fs from 'node:fs';
-import { markdownToHtml, htmlToMarkdown, calculateWordCount, calculateStats, sanitizeUrl, normaliseInputUrl, renderDocMarkdown } from './editor.js';
+import { markdownToHtml, calculateWordCount, calculateStats, sanitizeUrl, normaliseInputUrl, renderDocMarkdown } from './editor.js';
 import { rtfToMarkdown, parseMarkdownToTree } from './importer.js';
 import { slugify } from './fs-sync.js';
 import {

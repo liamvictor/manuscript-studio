@@ -3,7 +3,7 @@
  * Mirrors the active project into clean, numbered Markdown files ideal for Git.
  */
 
-import { getItemsByProject, saveDirectoryHandle, getDirectoryHandle, removeDirectoryHandle, saveItem, createItem } from './db.js';
+import { getItemsByProject, saveDirectoryHandle, getDirectoryHandle, saveItem, createItem } from './db.js';
 
 export function isFileSystemAccessSupported() {
   return typeof window.showDirectoryPicker === 'function';

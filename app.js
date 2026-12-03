@@ -8,7 +8,6 @@ import {
   getAllProjects,
   getProject,
   createProject,
-  updateProject,
   deleteProject,
   getItemsByProject,
   getItem,
@@ -32,7 +31,6 @@ import {
 import {
   EditorInstance,
   calculateWordCount,
-  calculateStats,
   renderDocMarkdown
 } from './editor.js';
 
@@ -74,7 +72,7 @@ const state = {
   splitActive: false,
   activePaneTarget: 'primary', // 'primary' | 'secondary'
   secondaryItemId: null,
-  expandedFolderIds: new Set(['root_manuscript', 'root_reference']),
+  expandedFolderIds: new Set(),
   searchQuery: '',
   theme: localStorage.getItem('manuscript_theme') || 'light',
   typography: null
@@ -133,8 +131,6 @@ state.typography = getStoredTypography();
 
 export function applyTypography(settings = {}) {
   state.typography = { ...state.typography, ...settings };
-  localStorage.setItem('manuscript_typography', JSON.stringify(state.typography));
-  localStorage.setItem('manuscript_typography_v2', JSON.stringify(state.typography));
   localStorage.setItem('manuscript_typography_v3', JSON.stringify(state.typography));
 
   const root = document.documentElement;
@@ -152,12 +148,6 @@ export function changeEditorFontSize(delta) {
   const current = state.typography.editorFontSize || 18;
   const next = Math.max(12, Math.min(32, current + delta));
   applyTypography({ editorFontSize: next });
-}
-
-export function changeUiFontSize(delta) {
-  const current = state.typography.uiFontSize || 14;
-  const next = Math.max(11, Math.min(22, current + delta));
-  applyTypography({ uiFontSize: next });
 }
 
 // Editor Instances
@@ -366,7 +356,6 @@ function renderTreeBranch(rootType, containerEl, query = '') {
 
       const isExpanded = state.expandedFolderIds.has(item.id);
       const isSelected = state.selectedItemId === item.id;
-      const childCount = branchItems.filter(i => i.parent_id === item.id).length;
 
       const row = document.createElement('div');
       row.className = `navigator-item-row ${isSelected ? 'selected' : ''}`;
