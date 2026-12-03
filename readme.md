@@ -7,7 +7,7 @@ A fast, lightweight, personal writing studio designed for long-form manuscripts,
 ## Key Features
 
 1. **Local-First & Offline PWA**
-   * IndexedDB primary storage capable of handling massive manuscripts (100,000+ words).
+   * IndexedDB primary storage capable of handling massive manuscripts (100,000+ words). A typical 300-page novel (~75,000–90,000 words) takes **under 1 MB** in IndexedDB (~450–550 KB of plain Markdown) and compresses to **~200–250 KB** in GitHub (~2–10 MB even after 500+ commits).
    * Progressive Web App with Service Worker caching (`sw.js`) and web app manifest (`manifest.json`).
    * Zero external server requirements; can be hosted statically on GitHub Pages or run locally.
 

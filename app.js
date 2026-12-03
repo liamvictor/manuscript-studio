@@ -2188,9 +2188,21 @@ function getQuickStartHtml() {
 
       <hr style="border: 0; border-top: 1px solid var(--border-color); margin: 16px 0;">
 
-      <!-- Section 4: Keyboard Shortcuts -->
+      <!-- Section 4: Storage & File Sizes -->
+      <div style="margin-bottom: 18px;">
+        <h4 style="font-size: 1.05rem; margin-bottom: 6px;">4. File Sizes & Performance (Typical 300-Page Novel)</h4>
+        <ul style="padding-left: 20px; margin-bottom: 8px;">
+          <li><strong>Plain Markdown / IndexedDB:</strong> A 300-page novel (~75,000–90,000 words) takes roughly <strong>450–550 KB</strong> of raw Markdown and <strong>under 1 MB</strong> in IndexedDB (browsers typically allow gigabytes per site).</li>
+          <li><strong>Browser Performance:</strong> Individual pages/chapters (~1,500–4,000 words) edit instantaneously; even a full 90,000-word manuscript in Continuous View uses only a few MB of RAM.</li>
+          <li><strong>GitHub Repository:</strong> Compresses to <strong>~200–250 KB</strong> initially and stays around <strong>2–10 MB</strong> even after 500+ revision commits. See the <a href="#" data-doc-file="sync-architecture.md">Sync &amp; Collaboration</a> tab for the full breakdown.</li>
+        </ul>
+      </div>
+
+      <hr style="border: 0; border-top: 1px solid var(--border-color); margin: 16px 0;">
+
+      <!-- Section 5: Keyboard Shortcuts -->
       <div>
-        <h4 style="font-size: 1.05rem; margin-bottom: 8px;">4. Keyboard Shortcuts</h4>
+        <h4 style="font-size: 1.05rem; margin-bottom: 8px;">5. Keyboard Shortcuts</h4>
         <div class="doc-table-wrap">
           <table class="doc-table">
             <thead>
