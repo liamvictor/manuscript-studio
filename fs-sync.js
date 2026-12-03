@@ -3,7 +3,15 @@
  * Mirrors the active project into clean, numbered Markdown files ideal for Git.
  */
 
-import { getItemsByProject, saveDirectoryHandle, getDirectoryHandle, saveItem, createItem } from './db.js';
+import {
+  getItemsByProject,
+  saveDirectoryHandle,
+  getDirectoryHandle,
+  saveItem,
+  createItem,
+  deleteItemPermanently,
+  updateProject
+} from './db.js';
 
 export function isFileSystemAccessSupported() {
   return typeof window.showDirectoryPicker === 'function';
@@ -26,6 +34,161 @@ export function slugify(text = '') {
 function padIndex(index) {
   const num = index + 1;
   return num < 10 ? `0${num}` : `${num}`;
+}
+
+export function prettifySegmentTitle(segment = '') {
+  return segment
+    .replace(/^\d+-/, '')
+    .replace(/\.md$/i, '')
+    .replace(/[-_]/g, ' ')
+    .replace(/\b\w/g, c => c.toUpperCase())
+    .trim() || 'Untitled';
+}
+
+export function formatDiskFrontMatter(item) {
+  let out = '';
+  if (item.title || item.synopsis || item.status) {
+    out += `---\n`;
+    if (item.title) out += `title: "${String(item.title).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"\n`;
+    if (item.status) out += `status: "${String(item.status).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"\n`;
+    if (item.synopsis) out += `synopsis: "${String(item.synopsis).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"\n`;
+    out += `---\n\n`;
+  }
+  out += (item.content || '');
+  return out;
+}
+
+export function parseDiskFrontMatter(rawText = '', fallbackTitle = 'Untitled') {
+  let content = rawText;
+  let title = fallbackTitle;
+  let synopsis = '';
+  let status = 'Draft';
+
+  const fmMatch = rawText.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
+  if (fmMatch) {
+    content = fmMatch[2].replace(/^\r?\n/, '').trim();
+    const unescapeQuoted = (s) => s.replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+    const fmLines = fmMatch[1].split(/\r?\n/);
+    for (const line of fmLines) {
+      const tMatch = line.match(/^title:\s*"(.*)"\s*$/);
+      if (tMatch) title = unescapeQuoted(tMatch[1]);
+      const sMatch = line.match(/^status:\s*"(.*)"\s*$/);
+      if (sMatch) status = unescapeQuoted(sMatch[1]);
+      const synMatch = line.match(/^synopsis:\s*"(.*)"\s*$/);
+      if (synMatch) synopsis = unescapeQuoted(synMatch[1]);
+    }
+  }
+
+  return { title, status, synopsis, content };
+}
+
+/**
+ * Build a manuscript.json manifest object matching Direct GitHub Sync format
+ */
+export function buildDiskManifest(project, items) {
+  const folderTitles = {};
+
+  function collectBranch(branchItems, parentId, dirPrefix) {
+    const children = branchItems
+      .filter(i => i.parent_id === parentId)
+      .sort((a, b) => a.sort_order - b.sort_order);
+
+    for (let idx = 0; idx < children.length; idx++) {
+      const item = children[idx];
+      if (item.type === 'folder') {
+        const folderRelPath = `${dirPrefix}/${padIndex(idx)}-${slugify(item.title)}`;
+        folderTitles[folderRelPath] = item.title;
+        collectBranch(branchItems, item.id, folderRelPath);
+      }
+    }
+  }
+
+  collectBranch(items.filter(i => i.root_type === 'manuscript'), null, 'Manuscript');
+  collectBranch(items.filter(i => i.root_type === 'reference'), null, 'Reference');
+
+  return {
+    formatVersion: 1,
+    title: project.title || 'Untitled Project',
+    author: project.author || 'Author',
+    settings: project.settings || {},
+    folders: folderTitles
+  };
+}
+
+/**
+ * Read optional manuscript.json manifest from a linked directory
+ */
+export async function readDiskManifest(dirHandle) {
+  try {
+    const manifestHandle = await dirHandle.getFileHandle('manuscript.json');
+    const file = await manifestHandle.getFile();
+    const text = await file.text();
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+async function countDirectoryContent(dirHandle) {
+  let files = 0;
+  let folders = 0;
+  for await (const [name, handle] of dirHandle.entries()) {
+    if (name.startsWith('.')) continue;
+    if (handle.kind === 'directory') {
+      folders++;
+      const sub = await countDirectoryContent(handle);
+      files += sub.files;
+      folders += sub.folders;
+    } else if (handle.kind === 'file' && name.toLowerCase().endsWith('.md') && name.toLowerCase() !== 'readme.md') {
+      files++;
+    }
+  }
+  return { files, folders };
+}
+
+/**
+ * Non-destructively inspect a directory handle to see if it already contains
+ * Manuscript Studio content (Manuscript/, Reference/, Research/, or manuscript.json)
+ */
+export async function inspectDirectoryForManuscript(dirHandle) {
+  const manifest = await readDiskManifest(dirHandle);
+  let manuscriptCounts = { files: 0, folders: 0 };
+  let referenceCounts = { files: 0, folders: 0 };
+
+  try {
+    const msDir = await dirHandle.getDirectoryHandle('Manuscript');
+    manuscriptCounts = await countDirectoryContent(msDir);
+  } catch {
+    // Manuscript directory does not exist yet
+  }
+
+  try {
+    const refDir = await dirHandle.getDirectoryHandle('Reference');
+    referenceCounts = await countDirectoryContent(refDir);
+  } catch {
+    try {
+      const legacyDir = await dirHandle.getDirectoryHandle('Research');
+      referenceCounts = await countDirectoryContent(legacyDir);
+    } catch {
+      // Reference directory does not exist yet
+    }
+  }
+
+  const totalFiles = manuscriptCounts.files + referenceCounts.files;
+  const totalFolders = manuscriptCounts.folders + referenceCounts.folders;
+  const hasManifest = Boolean(manifest);
+  const hasExistingContent = hasManifest || totalFiles > 0 || totalFolders > 0;
+
+  return {
+    hasExistingContent,
+    hasManifest,
+    manifestTitle: manifest?.title || null,
+    manuscriptFiles: manuscriptCounts.files,
+    referenceFiles: referenceCounts.files,
+    totalFiles,
+    totalFolders
+  };
 }
 
 /**
@@ -65,19 +228,9 @@ export async function verifyPermission(fileHandle, readWrite = true) {
 }
 
 /**
- * Push entire project tree to the linked directory
+ * Write project tree + manuscript.json + README.md to a directory handle
  */
-export async function pushProjectToDisk(project, onProgress = null) {
-  const dirHandle = await getDirectoryHandle(project.id);
-  if (!dirHandle) return { success: false, reason: 'No directory linked' };
-
-  const hasPerm = await verifyPermission(dirHandle, true);
-  if (!hasPerm) {
-    return { success: false, reason: 'Directory permission not granted' };
-  }
-
-  const items = await getItemsByProject(project.id);
-
+export async function writeProjectToDirectoryHandle(dirHandle, project, items, onProgress = null) {
   // Separate Manuscript and Reference items (exclude Rubbish from disk)
   const manuscriptItems = items.filter(i => i.root_type === 'manuscript');
   const referenceItems = items.filter(i => i.root_type === 'reference');
@@ -90,6 +243,17 @@ export async function pushProjectToDisk(project, onProgress = null) {
   const referenceDir = await dirHandle.getDirectoryHandle('Reference', { create: true });
   await syncDirectoryBranch(referenceDir, referenceItems, null);
 
+  // Write manuscript.json manifest so exact folder titles & metadata survive sync
+  try {
+    const manifest = buildDiskManifest(project, items);
+    const manifestFile = await dirHandle.getFileHandle('manuscript.json', { create: true });
+    const writable = await manifestFile.createWritable();
+    await writable.write(JSON.stringify(manifest, null, 2) + '\n');
+    await writable.close();
+  } catch (e) {
+    console.warn('Could not write manuscript.json', e);
+  }
+
   // Write a top-level README.md metadata file
   try {
     const readmeFile = await dirHandle.getFileHandle('README.md', { create: true });
@@ -100,6 +264,22 @@ export async function pushProjectToDisk(project, onProgress = null) {
   } catch (e) {
     console.warn('Could not write README.md', e);
   }
+}
+
+/**
+ * Push entire project tree to the linked directory
+ */
+export async function pushProjectToDisk(project, onProgress = null) {
+  const dirHandle = await getDirectoryHandle(project.id);
+  if (!dirHandle) return { success: false, reason: 'No directory linked' };
+
+  const hasPerm = await verifyPermission(dirHandle, true);
+  if (!hasPerm) {
+    return { success: false, reason: 'Directory permission not granted' };
+  }
+
+  const items = await getItemsByProject(project.id);
+  await writeProjectToDirectoryHandle(dirHandle, project, items, onProgress);
 
   if (onProgress) onProgress('Synchronisation complete');
   return { success: true };
@@ -131,18 +311,7 @@ async function syncDirectoryBranch(parentDirHandle, allItems, parentId) {
       expectedNames.add(fileName);
       const fileHandle = await parentDirHandle.getFileHandle(fileName, { create: true });
       const writable = await fileHandle.createWritable();
-
-      // Write content with clean YAML-style front matter
-      let fileBody = '';
-      if (item.synopsis || item.status) {
-        fileBody += `---\ntitle: "${item.title.replace(/"/g, '\\"')}"\n`;
-        if (item.status) fileBody += `status: "${item.status}"\n`;
-        if (item.synopsis) fileBody += `synopsis: "${item.synopsis.replace(/"/g, '\\"')}"\n`;
-        fileBody += `---\n\n`;
-      }
-      fileBody += (item.content || '');
-
-      await writable.write(fileBody);
+      await writable.write(formatDiskFrontMatter(item));
       await writable.close();
     }
   }
@@ -150,7 +319,7 @@ async function syncDirectoryBranch(parentDirHandle, allItems, parentId) {
   // Remove obsolete files / folders that no longer exist in this branch
   try {
     for await (const [name, handle] of parentDirHandle.entries()) {
-      if (!expectedNames.has(name) && name !== 'README.md') {
+      if (!expectedNames.has(name) && name !== 'README.md' && !name.startsWith('.')) {
         await parentDirHandle.removeEntry(name, { recursive: handle.kind === 'directory' });
       }
     }
@@ -160,9 +329,95 @@ async function syncDirectoryBranch(parentDirHandle, allItems, parentId) {
   }
 }
 
+async function readBranchFromDirectory(dirHandle, relPrefix, folderTitles, counts) {
+  const entries = [];
+  for await (const [name, handle] of dirHandle.entries()) {
+    entries.push({ name, handle });
+  }
+
+  // Sort entries naturally (e.g. 01-..., 02-..., 10-...)
+  entries.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+
+  const nodes = [];
+  for (const { name, handle } of entries) {
+    if (name.startsWith('.')) continue;
+
+    if (handle.kind === 'directory') {
+      const relPath = `${relPrefix}/${name}`;
+      const exactTitle = folderTitles[relPath] || prettifySegmentTitle(name);
+      counts.folders++;
+      const children = await readBranchFromDirectory(handle, relPath, folderTitles, counts);
+      nodes.push({
+        type: 'folder',
+        title: exactTitle,
+        status: 'Draft',
+        synopsis: '',
+        content: '',
+        children
+      });
+    } else if (handle.kind === 'file' && name.toLowerCase().endsWith('.md') && name.toLowerCase() !== 'readme.md') {
+      const file = await handle.getFile();
+      const text = await file.text();
+      const parsed = parseDiskFrontMatter(text, prettifySegmentTitle(name));
+      counts.files++;
+      nodes.push({
+        type: 'document',
+        title: parsed.title,
+        status: parsed.status,
+        synopsis: parsed.synopsis,
+        content: parsed.content,
+        children: []
+      });
+    }
+  }
+
+  return nodes;
+}
+
+/**
+ * Read Manuscript/, Reference/ (or Research/), and optional manuscript.json
+ * from a directory handle into pure tree structures.
+ */
+export async function readTreesFromDirectory(dirHandle) {
+  const manifest = await readDiskManifest(dirHandle);
+  const folderTitles = (manifest && manifest.folders) || {};
+  const counts = { files: 0, folders: 0 };
+
+  let manuscript = [];
+  let reference = [];
+
+  try {
+    const manuscriptDir = await dirHandle.getDirectoryHandle('Manuscript');
+    manuscript = await readBranchFromDirectory(manuscriptDir, 'Manuscript', folderTitles, counts);
+  } catch (e) {
+    console.warn('Manuscript directory not found or unreadable on disk', e);
+  }
+
+  try {
+    const referenceDir = await dirHandle.getDirectoryHandle('Reference');
+    reference = await readBranchFromDirectory(referenceDir, 'Reference', folderTitles, counts);
+  } catch {
+    try {
+      const legacyDir = await dirHandle.getDirectoryHandle('Research');
+      reference = await readBranchFromDirectory(legacyDir, 'Reference', folderTitles, counts);
+    } catch (legacyErr) {
+      console.warn('Reference directory not found or unreadable on disk', legacyErr);
+    }
+  }
+
+  return {
+    manifest,
+    manuscript,
+    reference,
+    fileCount: counts.files,
+    folderCount: counts.folders
+  };
+}
+
 /**
  * Pull / Reload changes from disk into IndexedDB
- * Reads files recursively, updating existing items or creating missing items
+ * Reads files recursively (honouring manuscript.json folder titles),
+ * replacing Manuscript & Reference cleanly while keeping Rubbish untouched.
  */
 export async function pullProjectFromDisk(project, onProgress = null) {
   const dirHandle = await getDirectoryHandle(project.id);
@@ -174,122 +429,71 @@ export async function pullProjectFromDisk(project, onProgress = null) {
   }
 
   if (onProgress) onProgress('Reading files from disk…');
+  const pulled = await readTreesFromDirectory(dirHandle);
 
-  const existingItems = await getItemsByProject(project.id);
-  const existingMap = new Map();
-  existingItems.forEach(it => {
-    existingMap.set(`${it.root_type}:${it.parent_id || 'root'}:${slugify(it.title)}`, it);
-  });
-
-  // Pull Manuscript
-  try {
-    const manuscriptDir = await dirHandle.getDirectoryHandle('Manuscript');
-    await pullBranch(project.id, manuscriptDir, 'manuscript', null, existingMap);
-  } catch (e) {
-    console.warn('Manuscript directory not found or unreadable on disk', e);
+  if (pulled.fileCount === 0 && pulled.folderCount === 0) {
+    return {
+      success: false,
+      reason: 'No Manuscript or Reference files were found in the linked folder.'
+    };
   }
 
-  // Pull Reference (with fallback to legacy Research directory if present)
-  try {
-    const referenceDir = await dirHandle.getDirectoryHandle('Reference');
-    await pullBranch(project.id, referenceDir, 'reference', null, existingMap);
-  } catch (e) {
-    try {
-      const legacyDir = await dirHandle.getDirectoryHandle('Research');
-      await pullBranch(project.id, legacyDir, 'reference', null, existingMap);
-    } catch (legacyErr) {
-      console.warn('Reference directory not found or unreadable on disk', legacyErr);
+  // Replace existing Manuscript and Reference items (keep Rubbish untouched)
+  const existingItems = await getItemsByProject(project.id);
+  const rootItemsToRemove = existingItems.filter(
+    i => (i.root_type === 'manuscript' || i.root_type === 'reference') && i.parent_id === null
+  );
+  for (const item of rootItemsToRemove) {
+    await deleteItemPermanently(item.id);
+  }
+  const remaining = await getItemsByProject(project.id);
+  for (const item of remaining) {
+    if (item.root_type === 'manuscript' || item.root_type === 'reference') {
+      await deleteItemPermanently(item.id);
     }
+  }
+
+  async function insertNodes(rootType, parentId, nodes) {
+    for (let idx = 0; idx < nodes.length; idx++) {
+      const node = nodes[idx];
+      const created = await createItem({
+        projectId: project.id,
+        parentId,
+        rootType,
+        type: node.type,
+        title: node.title,
+        content: node.content || '',
+        synopsis: node.synopsis || '',
+        sortOrder: idx
+      });
+      if (node.status && node.status !== 'Draft') {
+        created.status = node.status;
+        await saveItem(created);
+      }
+      if (node.type === 'folder' && node.children?.length) {
+        await insertNodes(rootType, created.id, node.children);
+      }
+    }
+  }
+
+  await insertNodes('manuscript', null, pulled.manuscript);
+  await insertNodes('reference', null, pulled.reference);
+
+  // Update project title/author if manifest provided them
+  if (pulled.manifest && (pulled.manifest.title || pulled.manifest.author)) {
+    const updatedProj = {
+      ...project,
+      title: pulled.manifest.title || project.title,
+      author: pulled.manifest.author || project.author
+    };
+    await updateProject(updatedProj);
   }
 
   if (onProgress) onProgress('Disk pull complete');
-  return { success: true };
-}
-
-async function pullBranch(projectId, dirHandle, rootType, parentId, existingMap) {
-  const entries = [];
-  for await (const [name, handle] of dirHandle.entries()) {
-    entries.push({ name, handle });
-  }
-
-  // Sort entries naturally (e.g. 01-..., 02-...)
-  entries.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
-
-  for (let idx = 0; idx < entries.length; idx++) {
-    const { name, handle } = entries[idx];
-    if (name.startsWith('.')) continue; // skip hidden
-
-    // Strip prefix digits like "01-"
-    const cleanTitle = name
-      .replace(/^\d+-/, '')
-      .replace(/\.md$/i, '')
-      .replace(/[-_]/g, ' ')
-      .replace(/\b\w/g, c => c.toUpperCase());
-
-    const slug = slugify(cleanTitle);
-    const key = `${rootType}:${parentId || 'root'}:${slug}`;
-    const existing = existingMap.get(key);
-
-    if (handle.kind === 'directory') {
-      let folderItem = existing;
-      if (!folderItem) {
-        folderItem = await createItem({
-          projectId,
-          parentId,
-          rootType,
-          type: 'folder',
-          title: cleanTitle,
-          sortOrder: idx
-        });
-      } else {
-        folderItem.sort_order = idx;
-        await saveItem(folderItem);
-      }
-
-      await pullBranch(projectId, handle, rootType, folderItem.id, existingMap);
-    } else if (handle.kind === 'file' && name.endsWith('.md')) {
-      const file = await handle.getFile();
-      const text = await file.text();
-
-      // Parse optional YAML front matter
-      let content = text;
-      let title = cleanTitle;
-      let synopsis = '';
-      let status = 'Draft';
-
-      const fmMatch = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/);
-      if (fmMatch) {
-        content = fmMatch[2].trim();
-        const fmLines = fmMatch[1].split(/\r?\n/);
-        for (const line of fmLines) {
-          const tMatch = line.match(/^title:\s*"(.*)"/);
-          if (tMatch) title = tMatch[1];
-          const sMatch = line.match(/^status:\s*"(.*)"/);
-          if (sMatch) status = sMatch[1];
-          const synMatch = line.match(/^synopsis:\s*"(.*)"/);
-          if (synMatch) synopsis = synMatch[1];
-        }
-      }
-
-      if (existing) {
-        existing.content = content;
-        existing.title = title;
-        existing.synopsis = synopsis || existing.synopsis;
-        existing.status = status || existing.status;
-        existing.sort_order = idx;
-        await saveItem(existing);
-      } else {
-        await createItem({
-          projectId,
-          parentId,
-          rootType,
-          type: 'document',
-          title,
-          content,
-          synopsis,
-          sortOrder: idx
-        });
-      }
-    }
-  }
+  return {
+    success: true,
+    fileCount: pulled.fileCount,
+    folderCount: pulled.folderCount,
+    manifestApplied: Boolean(pulled.manifest)
+  };
 }

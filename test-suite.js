@@ -6,7 +6,15 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import { markdownToHtml, calculateWordCount, calculateStats, sanitizeUrl, normaliseInputUrl, renderDocMarkdown } from './editor.js';
 import { rtfToMarkdown, parseMarkdownToTree } from './importer.js';
-import { slugify } from './fs-sync.js';
+import {
+  slugify,
+  formatDiskFrontMatter,
+  parseDiskFrontMatter,
+  buildDiskManifest,
+  inspectDirectoryForManuscript,
+  writeProjectToDirectoryHandle,
+  readTreesFromDirectory
+} from './fs-sync.js';
 import {
   parseRepoInput,
   normaliseBasePath,
@@ -152,6 +160,110 @@ assert.strictEqual(rebuilt.reference.length, 1);
 assert.strictEqual(rebuilt.reference[0].title, 'Outline');
 assert.strictEqual(rebuilt.reference[0].children[0].title, 'Master Outline');
 console.log('✓ Direct GitHub Sync tests passed');
+
+// 7b. Local Folder Sync (manifest, inspection, write/read round-trip)
+function createMockDirHandle(name = 'root') {
+  const map = new Map();
+  return {
+    kind: 'directory',
+    name,
+    async getDirectoryHandle(childName, opts = {}) {
+      if (map.has(childName) && map.get(childName).kind === 'directory') {
+        return map.get(childName);
+      }
+      if (opts.create) {
+        const sub = createMockDirHandle(childName);
+        map.set(childName, sub);
+        return sub;
+      }
+      throw new Error(`Directory not found: ${childName}`);
+    },
+    async getFileHandle(childName, opts = {}) {
+      if (map.has(childName) && map.get(childName).kind === 'file') {
+        return map.get(childName);
+      }
+      if (opts.create) {
+        let content = '';
+        const fh = {
+          kind: 'file',
+          name: childName,
+          async getFile() {
+            return { text: async () => content };
+          },
+          async createWritable() {
+            return {
+              async write(str) { content = String(str); },
+              async close() {}
+            };
+          }
+        };
+        map.set(childName, fh);
+        return fh;
+      }
+      throw new Error(`File not found: ${childName}`);
+    },
+    async removeEntry(childName) {
+      map.delete(childName);
+    },
+    async *entries() {
+      for (const [k, v] of map.entries()) {
+        yield [k, v];
+      }
+    }
+  };
+}
+
+const emptyMockDir = createMockDirHandle('empty-folder');
+const emptyInspect = await inspectDirectoryForManuscript(emptyMockDir);
+assert.strictEqual(emptyInspect.hasExistingContent, false, 'Empty folder must report no existing content');
+assert.strictEqual(emptyInspect.totalFiles, 0);
+
+const diskFmRaw = formatDiskFrontMatter({
+  title: 'Short Text: "Pitch"',
+  status: 'Revised',
+  synopsis: 'Brief summary',
+  content: '# Heading\n\nBody copy.'
+});
+const diskFmParsed = parseDiskFrontMatter(diskFmRaw, 'Fallback');
+assert.strictEqual(diskFmParsed.title, 'Short Text: "Pitch"');
+assert.strictEqual(diskFmParsed.status, 'Revised');
+assert.strictEqual(diskFmParsed.synopsis, 'Brief summary');
+assert.strictEqual(diskFmParsed.content, '# Heading\n\nBody copy.');
+
+const diskProject = { id: 'p_disk', title: 'Croner-i Product & Service Library', author: 'Croner-i', settings: {} };
+const diskItems = [
+  { id: 'df1', parent_id: null, root_type: 'manuscript', type: 'folder', title: 'Tax', sort_order: 0 },
+  { id: 'df2', parent_id: 'df1', root_type: 'manuscript', type: 'folder', title: 'Tax, Audit & Accounting', sort_order: 0 },
+  { id: 'dd1', parent_id: 'df2', root_type: 'manuscript', type: 'document', title: 'Short Text', content: '# Short Copy', synopsis: 'Pitch', status: 'Final', sort_order: 0 },
+  { id: 'dr1', parent_id: null, root_type: 'reference', type: 'folder', title: 'Outline & Tracker', sort_order: 0 },
+  { id: 'drd1', parent_id: 'dr1', root_type: 'reference', type: 'document', title: 'Service Directory', content: '| Service |', sort_order: 0 },
+  { id: 'dx1', parent_id: null, root_type: 'rubbish', type: 'document', title: 'Deleted Note', content: 'Skip', sort_order: 0 }
+];
+
+const diskManifest = buildDiskManifest(diskProject, diskItems);
+assert.strictEqual(diskManifest.folders['Manuscript/01-tax/01-tax-audit-accounting'], 'Tax, Audit & Accounting');
+assert.strictEqual(diskManifest.folders['Reference/01-outline-tracker'], 'Outline & Tracker');
+
+const populatedMockDir = createMockDirHandle('croneri-services');
+await writeProjectToDirectoryHandle(populatedMockDir, diskProject, diskItems);
+
+const populatedInspect = await inspectDirectoryForManuscript(populatedMockDir);
+assert.strictEqual(populatedInspect.hasExistingContent, true, 'Populated folder must report existing content');
+assert.strictEqual(populatedInspect.hasManifest, true);
+assert.strictEqual(populatedInspect.manifestTitle, 'Croner-i Product & Service Library');
+assert.strictEqual(populatedInspect.manuscriptFiles, 1);
+assert.strictEqual(populatedInspect.referenceFiles, 1);
+
+const pulledFromDisk = await readTreesFromDirectory(populatedMockDir);
+assert.strictEqual(pulledFromDisk.manifest.title, 'Croner-i Product & Service Library');
+assert.strictEqual(pulledFromDisk.manuscript[0].title, 'Tax');
+assert.strictEqual(pulledFromDisk.manuscript[0].children[0].title, 'Tax, Audit & Accounting');
+assert.strictEqual(pulledFromDisk.manuscript[0].children[0].children[0].title, 'Short Text');
+assert.strictEqual(pulledFromDisk.manuscript[0].children[0].children[0].status, 'Final');
+assert.strictEqual(pulledFromDisk.manuscript[0].children[0].children[0].synopsis, 'Pitch');
+assert.strictEqual(pulledFromDisk.reference[0].title, 'Outline & Tracker');
+assert.strictEqual(pulledFromDisk.fileCount, 2);
+console.log('✓ Local Folder Sync (manifest, inspection & round-trip) tests passed');
 
 // 8. Bundled Markdown documentation renderer tests
 for (const docFile of ['user-guide.md', 'sync-architecture.md', 'readme.md']) {
