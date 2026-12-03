@@ -37,6 +37,7 @@ import {
 import {
   isFileSystemAccessSupported,
   pickAndLinkDirectory,
+  inspectDirectoryForManuscript,
   pushProjectToDisk,
   pullProjectFromDisk
 } from './fs-sync.js';
@@ -1470,15 +1471,96 @@ async function openGitHubSyncModal() {
 }
 
 // 2. Folder Synchronisation Modal
+function openExistingFolderChoiceModal(dirHandle, info) {
+  const safeText = (s = '') => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const titleLine = info.manifestTitle
+    ? `<p style="margin: 6px 0;"><strong>Detected project:</strong> ${safeText(info.manifestTitle)}</p>`
+    : '';
+  const summaryParts = [];
+  if (info.manuscriptFiles > 0) summaryParts.push(`${info.manuscriptFiles} Manuscript file${info.manuscriptFiles === 1 ? '' : 's'}`);
+  if (info.referenceFiles > 0) summaryParts.push(`${info.referenceFiles} Reference file${info.referenceFiles === 1 ? '' : 's'}`);
+  if (info.hasManifest) summaryParts.push('manuscript.json manifest');
+  const summaryText = summaryParts.length > 0 ? summaryParts.join(', ') : `${info.totalFolders} folder(s)`;
+
+  const bodyHtml = `
+    <div style="font-size: 0.9rem; line-height: 1.6; color: var(--text-main);">
+      <div style="padding: 10px 12px; background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 6px; margin-bottom: 12px;">
+        <strong>Existing files detected in "${safeText(dirHandle.name)}"</strong>
+        ${titleLine}
+        <p style="margin: 4px 0 0; font-size: 0.85rem; color: var(--text-muted);">Found: ${safeText(summaryText)}</p>
+      </div>
+      <p><strong>Nothing on disk has been modified yet.</strong> Choose how you would like to synchronise this folder with <strong>${safeText(state.currentProject.title)}</strong>:</p>
+      <ul style="margin: 8px 0 0 18px; font-size: 0.85rem; color: var(--text-muted);">
+        <li><strong>Pull from Disk (Recommended):</strong> Loads the folder's Manuscript and Reference hierarchy into this project (Rubbish is kept untouched).</li>
+        <li><strong>Keep Linked Only:</strong> Links the folder without reading or writing yet.</li>
+        <li><strong>Overwrite Disk:</strong> Replaces the folder's Manuscript and Reference files with this project's current contents.</li>
+      </ul>
+    </div>
+  `;
+
+  renderModal('Existing Manuscript Folder Detected', bodyHtml, [
+    {
+      label: '⬇️ Pull from Disk (Recommended)',
+      primary: true,
+      onClick: async () => {
+        if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
+        const res = await pullProjectFromDisk(state.currentProject);
+        if (res.success) {
+          closeModal();
+          await loadProject(state.currentProject.id);
+          alert(`Loaded ${res.fileCount} file${res.fileCount === 1 ? '' : 's'} from "${dirHandle.name}".`);
+        } else {
+          alert(`Pull error: ${res.reason}`);
+        }
+      }
+    },
+    {
+      label: 'Keep Linked Only',
+      primary: false,
+      onClick: () => {
+        closeModal();
+        updateFolderSyncStatus();
+      }
+    },
+    {
+      label: '⬆️ Overwrite Disk',
+      primary: false,
+      onClick: async () => {
+        if (!confirm(`Overwrite existing files inside "${dirHandle.name}" with "${state.currentProject.title}"? Existing Manuscript and Reference files on disk that are not in this project will be removed.`)) {
+          return;
+        }
+        const res = await pushProjectToDisk(state.currentProject);
+        if (res.success) {
+          closeModal();
+          updateFolderSyncStatus();
+          alert('Project pushed to disk.');
+        } else {
+          alert(`Synchronisation error: ${res.reason}`);
+        }
+      }
+    },
+    {
+      label: 'Unlink & Cancel',
+      primary: false,
+      onClick: async () => {
+        await removeDirectoryHandle(state.currentProject.id);
+        await updateFolderSyncStatus();
+        closeModal();
+      }
+    }
+  ]);
+}
+
 async function openFolderSyncModal() {
   const isSupported = isFileSystemAccessSupported();
   const dirHandle = await getDirectoryHandle(state.currentProject.id);
 
   let bodyHtml = `
     <div style="font-size: 0.9rem; line-height: 1.6; color: var(--text-main);">
-      <p>Local Folder Synchronisation writes your active project directly to a local directory as clean, human-readable Markdown (<code>.md</code>) files inside numbered folders.</p>
+      <p>Local Folder Synchronisation mirrors your active project to a local directory as clean, human-readable Markdown (<code>.md</code>) files inside numbered folders, plus a <code>manuscript.json</code> manifest for exact folder titles.</p>
       <div style="margin: 14px 0; padding: 12px; background: var(--bg-secondary); border-radius: 6px; font-family: var(--font-mono); font-size: 0.8rem;">
         ${state.currentProject.title}/<br>
+        ├── manuscript.json<br>
         ├── Manuscript/<br>
         │   ├── 01-chapter-one/<br>
         │   │   ├── 01-scene-one.md<br>
@@ -1491,7 +1573,7 @@ async function openFolderSyncModal() {
   if (!isSupported) {
     bodyHtml += `
       <div style="padding: 10px; background: var(--danger-light); color: var(--danger-color); border-radius: 6px; font-weight: 500;">
-        ⚠️ The File System Access API is not supported in this browser. You can still use the <strong>Import</strong> and <strong>Export</strong> tools to back up and restore your files without limits.
+        ⚠️ The File System Access API is not supported in this browser. You can still use <strong>Import → Import Manuscript Studio Folder</strong> and <strong>Export</strong> in any browser without limits.
       </div>
     `;
   } else if (dirHandle) {
@@ -1503,7 +1585,7 @@ async function openFolderSyncModal() {
     `;
   } else {
     bodyHtml += `
-      <p>No local directory is currently linked. Choose a folder on your computer (such as a local Git repository) to enable automatic synchronisation.</p>
+      <p>No local directory is currently linked. Choose an empty folder to export to disk, or choose an existing Manuscript Studio folder to pull its files safely without overwriting them.</p>
     `;
   }
 
@@ -1531,12 +1613,13 @@ async function openFolderSyncModal() {
         label: 'Pull from Disk (Reload external Git changes)',
         primary: false,
         onClick: async () => {
-          if (confirm('Reload changes from disk? External files will be merged and updated in your Navigator.')) {
+          if (confirm('Reload changes from disk? Local Manuscript and Reference items in this project will be updated to match disk (Rubbish is preserved).')) {
+            if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
             const res = await pullProjectFromDisk(state.currentProject);
             if (res.success) {
-              await refreshNavigatorItems();
-              alert('Successfully reloaded from disk.');
               closeModal();
+              await loadProject(state.currentProject.id);
+              alert(`Successfully reloaded ${res.fileCount} file${res.fileCount === 1 ? '' : 's'} from disk.`);
             } else {
               alert(`Pull error: ${res.reason}`);
             }
@@ -1558,12 +1641,22 @@ async function openFolderSyncModal() {
         primary: true,
         onClick: async () => {
           try {
-            await pickAndLinkDirectory(state.currentProject.id);
+            if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
+            const pickedHandle = await pickAndLinkDirectory(state.currentProject.id);
+            const info = await inspectDirectoryForManuscript(pickedHandle);
+            await updateFolderSyncStatus();
+
+            if (info.hasExistingContent) {
+              openExistingFolderChoiceModal(pickedHandle, info);
+              return;
+            }
+
             await pushProjectToDisk(state.currentProject);
-            updateFolderSyncStatus();
+            await updateFolderSyncStatus();
             closeModal();
             alert('Folder successfully linked and initialised with manuscript files!');
           } catch (e) {
+            if (e?.name === 'AbortError') return;
             alert(e.message);
           }
         }
