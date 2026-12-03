@@ -11,12 +11,10 @@
   </defs>
   <rect width="512" height="512" rx="112" fill="url(#bg)"/>
   <rect x="76" y="86" width="360" height="340" rx="18" fill="#fcfbf7" stroke="url(#accent)" stroke-width="6"/>
-  <!-- Spine -->
-  <path d="M 140 86 L 140 426" stroke="#dcdad3" stroke-width="4" stroke-dasharray="8 6"/>
-  <!-- Binder Ring Marks -->
-  <circle cx="108" cy="150" r="14" fill="#2c5e8a"/>
-  <circle cx="108" cy="256" r="14" fill="#2c5e8a"/>
-  <circle cx="108" cy="362" r="14" fill="#2c5e8a"/>
+  <!-- Book Spine & Bookmark Ribbon -->
+  <rect x="76" y="86" width="54" height="340" rx="12" fill="#2c5e8a" opacity="0.16"/>
+  <path d="M 134 86 L 134 426" stroke="#dcdad3" stroke-width="4"/>
+  <path d="M 100 86 L 100 170 L 112 156 L 124 170 L 124 86 Z" fill="url(#accent)"/>
   <!-- Text lines -->
   <line x1="175" y1="150" x2="385" y2="150" stroke="#2c5e8a" stroke-width="12" stroke-linecap="round"/>
   <line x1="175" y1="195" x2="345" y2="195" stroke="#718096" stroke-width="8" stroke-linecap="round"/>

@@ -1,6 +1,6 @@
 # Manuscript Studio
 
-A fast, lightweight, personal Scrivener-style writing application designed for long-form manuscripts, novels, and research projects. Built with a local-first architecture that works seamlessly both online and offline.
+A fast, lightweight, personal writing studio designed for long-form manuscripts, novels, and non-fiction books. Built with a local-first architecture that works seamlessly both online and offline.
 
 ---
 
@@ -11,25 +11,25 @@ A fast, lightweight, personal Scrivener-style writing application designed for l
    * Progressive Web App with Service Worker caching (`sw.js`) and web app manifest (`manifest.json`).
    * Zero external server requirements; can be hosted statically on GitHub Pages or run locally.
 
-2. **Project Hierarchy & Drag-and-Drop Binder**
+2. **Project Hierarchy & Drag-and-Drop Navigator**
    * Multi-book support: Switch between distinct projects at the top level.
    * Standard project structure:
-     * **Manuscript:** Arbitrary nesting of Parts, Chapters, and Scenes.
-     * **Research:** Dedicated root for character sheets, world-building, and reference notes.
-     * **Trash:** Recoverable holding area with single-click restore or permanent emptying.
+     * **Manuscript:** Arbitrary nesting of Parts, Chapters, and Pages.
+     * **Reference:** Dedicated root for outlines, character sheets, world-building, and background notes.
+     * **Rubbish:** Recoverable holding area with single-click restore or permanent emptying.
    * Deterministic drag-and-drop reordering, re-parenting, inline renaming, and duplication.
 
 3. **Dual Synchronisation & Backup**
-   * **Git-Friendly Local Folder Sync (File System Access API):** Mirrors your Binder into clean numbered Markdown (`.md`) subdirectories (e.g. `Manuscript/01-chapter-one/01-opening-scene.md`) for clean Git diffs.
+   * **Git-Friendly Local Folder Sync (File System Access API):** Mirrors your Navigator into clean numbered Markdown (`.md`) subdirectories (e.g. `Manuscript/01-chapter-one/01-opening-page.md`) for clean Git diffs.
    * **Manual Backup & Restore:** Portable one-click JSON backup export and import.
 
 4. **Writing & Editing**
    * Distraction-free WYSIWYG editor saving clean Markdown under the hood.
-   * **Continuous Scroll (Scrivenings Mode):** Click any chapter or the Manuscript root to read and edit across scene boundaries in a continuous vertical stack.
-   * **Split-Screen Workspace:** Open two independent panes side-by-side (e.g. drafting a scene while referencing research notes).
+   * **Continuous View:** Click any chapter or the Manuscript root to read and edit across page boundaries in a continuous vertical stack.
+   * **Split-Screen Workspace:** Open two independent panes side-by-side (e.g. drafting a page while referencing your outline or Reference notes).
    * Live word counts for active scene, selected chapter, and the full manuscript.
 
-5. **Compile & Multi-Format Export**
+5. **Multi-Format Export**
    * Select whole manuscript or specific chapters/scenes.
    * Export to Markdown (`.md`), Plain Text (`.txt`), self-contained HTML (`.html`), or print-ready PDF (`.pdf`).
 

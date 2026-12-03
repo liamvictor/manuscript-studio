@@ -78,17 +78,17 @@ export async function pushProjectToDisk(project, onProgress = null) {
 
   const items = await getItemsByProject(project.id);
 
-  // Separate Manuscript and Research items (exclude Trash from disk)
+  // Separate Manuscript and Reference items (exclude Rubbish from disk)
   const manuscriptItems = items.filter(i => i.root_type === 'manuscript');
-  const researchItems = items.filter(i => i.root_type === 'research');
+  const referenceItems = items.filter(i => i.root_type === 'reference');
 
   if (onProgress) onProgress('Synchronising Manuscript…');
   const manuscriptDir = await dirHandle.getDirectoryHandle('Manuscript', { create: true });
   await syncDirectoryBranch(manuscriptDir, manuscriptItems, null);
 
-  if (onProgress) onProgress('Synchronising Research…');
-  const researchDir = await dirHandle.getDirectoryHandle('Research', { create: true });
-  await syncDirectoryBranch(researchDir, researchItems, null);
+  if (onProgress) onProgress('Synchronising Reference…');
+  const referenceDir = await dirHandle.getDirectoryHandle('Reference', { create: true });
+  await syncDirectoryBranch(referenceDir, referenceItems, null);
 
   // Write a top-level README.md metadata file
   try {
@@ -189,12 +189,17 @@ export async function pullProjectFromDisk(project, onProgress = null) {
     console.warn('Manuscript directory not found or unreadable on disk', e);
   }
 
-  // Pull Research
+  // Pull Reference (with fallback to legacy Research directory if present)
   try {
-    const researchDir = await dirHandle.getDirectoryHandle('Research');
-    await pullBranch(project.id, researchDir, 'research', null, existingMap);
+    const referenceDir = await dirHandle.getDirectoryHandle('Reference');
+    await pullBranch(project.id, referenceDir, 'reference', null, existingMap);
   } catch (e) {
-    console.warn('Research directory not found or unreadable on disk', e);
+    try {
+      const legacyDir = await dirHandle.getDirectoryHandle('Research');
+      await pullBranch(project.id, legacyDir, 'reference', null, existingMap);
+    } catch (legacyErr) {
+      console.warn('Reference directory not found or unreadable on disk', legacyErr);
+    }
   }
 
   if (onProgress) onProgress('Disk pull complete');

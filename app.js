@@ -1,6 +1,6 @@
 /**
  * app.js - Main Application Orchestrator
- * Integrates Binder, WYSIWYG Editor, Split Screen, Drag-and-Drop, Git Sync, and Modals.
+ * Integrates Navigator, WYSIWYG Editor, Split Screen, Drag-and-Drop, Git Sync, and Modals.
  */
 
 import {
@@ -15,12 +15,13 @@ import {
   createItem,
   saveItem,
   moveItem,
-  moveToTrash,
-  restoreFromTrash,
-  emptyTrash,
+  moveToRubbish,
+  restoreFromRubbish,
+  emptyRubbish,
   deleteItemPermanently,
   duplicateItem,
   seedInitialProjectIfEmpty,
+  createExampleProject,
   getDirectoryHandle,
   removeDirectoryHandle
 } from './db.js';
@@ -61,7 +62,7 @@ const state = {
   splitActive: false,
   activePaneTarget: 'primary', // 'primary' | 'secondary'
   secondaryItemId: null,
-  expandedFolderIds: new Set(['root_manuscript', 'root_research']),
+  expandedFolderIds: new Set(['root_manuscript', 'root_reference']),
   searchQuery: '',
   theme: localStorage.getItem('manuscript_theme') || 'light',
   typography: null
@@ -168,7 +169,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   applyTheme(state.theme);
   applyTypography();
   setupTopBarEvents();
-  setupBinderGlobalEvents();
+  setupNavigatorGlobalEvents();
   setupKeyboardShortcuts();
 
   // Initialise Editors
@@ -204,6 +205,9 @@ function initEditors() {
       document.getElementById('primary-pane-stats').textContent = `${stats.words.toLocaleString('en-GB')} words`;
       document.getElementById('stat-active-page').textContent = `${stats.words.toLocaleString('en-GB')} words`;
       updateGlobalManuscriptStats();
+    },
+    onRequestLink: (linkContext) => {
+      openLinkModal(linkContext);
     }
   });
 
@@ -218,6 +222,9 @@ function initEditors() {
     },
     onStatsChange: (stats) => {
       document.getElementById('secondary-pane-stats').textContent = `${stats.words.toLocaleString('en-GB')} words`;
+    },
+    onRequestLink: (linkContext) => {
+      openLinkModal(linkContext);
     }
   });
 
@@ -260,14 +267,21 @@ async function loadProject(projectId) {
   state.currentProject = project;
   document.getElementById('active-project-title').textContent = project.title;
 
-  await refreshBinderItems();
+  await refreshNavigatorItems();
+
+  // Expand Manuscript and Reference folders so the project outline is visible
+  state.allItems
+    .filter(i => i.type === 'folder' && i.root_type !== 'rubbish')
+    .forEach(folder => state.expandedFolderIds.add(folder.id));
+  renderNavigatorTree();
 
   // Check Local Folder link status
   await updateFolderSyncStatus();
 
-  // Select first available manuscript document or folder
+  // Select first available manuscript document in tree order
   const manuscriptItems = state.allItems.filter(i => i.root_type === 'manuscript');
-  const firstDoc = manuscriptItems.find(i => i.type === 'document') || manuscriptItems[0];
+  const orderedDocs = collectDescendantDocuments(null, 'manuscript');
+  const firstDoc = orderedDocs[0] || manuscriptItems[0];
   if (firstDoc) {
     selectItem(firstDoc.id, 'primary');
   } else {
@@ -277,20 +291,20 @@ async function loadProject(projectId) {
   updateGlobalManuscriptStats();
 }
 
-async function refreshBinderItems() {
+async function refreshNavigatorItems() {
   state.allItems = await getItemsByProject(state.currentProject.id);
-  renderBinderTree();
+  renderNavigatorTree();
   updateRootCounts();
 }
 
 function updateRootCounts() {
   const manuscriptCount = state.allItems.filter(i => i.root_type === 'manuscript' && i.type === 'document').length;
-  const researchCount = state.allItems.filter(i => i.root_type === 'research' && i.type === 'document').length;
-  const trashCount = state.allItems.filter(i => i.root_type === 'trash').length;
+  const referenceCount = state.allItems.filter(i => i.root_type === 'reference' && i.type === 'document').length;
+  const rubbishCount = state.allItems.filter(i => i.root_type === 'rubbish').length;
 
   document.getElementById('count-manuscript').textContent = manuscriptCount;
-  document.getElementById('count-research').textContent = researchCount;
-  document.getElementById('count-trash').textContent = trashCount;
+  document.getElementById('count-reference').textContent = referenceCount;
+  document.getElementById('count-rubbish').textContent = rubbishCount;
 }
 
 function updateGlobalManuscriptStats() {
@@ -303,15 +317,15 @@ function updateGlobalManuscriptStats() {
 }
 
 // -------------------------------------------------------------
-// Binder Tree Rendering & Drag-and-Drop
+// Navigator Tree Rendering & Drag-and-Drop
 // -------------------------------------------------------------
 
-function renderBinderTree() {
+function renderNavigatorTree() {
   const query = state.searchQuery.toLowerCase().trim();
 
   renderTreeBranch('manuscript', document.getElementById('tree-manuscript'), query);
-  renderTreeBranch('research', document.getElementById('tree-research'), query);
-  renderTreeBranch('trash', document.getElementById('tree-trash'), query);
+  renderTreeBranch('reference', document.getElementById('tree-reference'), query);
+  renderTreeBranch('rubbish', document.getElementById('tree-rubbish'), query);
 }
 
 function renderTreeBranch(rootType, containerEl, query = '') {
@@ -325,7 +339,7 @@ function renderTreeBranch(rootType, containerEl, query = '') {
       .sort((a, b) => a.sort_order - b.sort_order);
 
     const ul = document.createElement('ul');
-    ul.className = 'binder-node-list';
+    ul.className = 'navigator-node-list';
 
     for (const item of children) {
       if (query && !matchesSearch(item, branchItems, query)) {
@@ -333,7 +347,7 @@ function renderTreeBranch(rootType, containerEl, query = '') {
       }
 
       const li = document.createElement('li');
-      li.className = 'binder-item';
+      li.className = 'navigator-item';
       li.setAttribute('data-id', item.id);
       li.setAttribute('draggable', 'true');
 
@@ -342,12 +356,12 @@ function renderTreeBranch(rootType, containerEl, query = '') {
       const childCount = branchItems.filter(i => i.parent_id === item.id).length;
 
       const row = document.createElement('div');
-      row.className = `binder-item-row ${isSelected ? 'selected' : ''}`;
+      row.className = `navigator-item-row ${isSelected ? 'selected' : ''}`;
       row.style.paddingLeft = `${10 + depth * 16}px`;
 
       // Chevron
       const chevron = document.createElement('span');
-      chevron.className = `binder-chevron ${item.type === 'folder' ? (isExpanded ? 'expanded' : '') : 'hidden'}`;
+      chevron.className = `navigator-chevron ${item.type === 'folder' ? (isExpanded ? 'expanded' : '') : 'hidden'}`;
       chevron.textContent = '▶';
       chevron.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -356,57 +370,57 @@ function renderTreeBranch(rootType, containerEl, query = '') {
         } else {
           state.expandedFolderIds.add(item.id);
         }
-        renderBinderTree();
+        renderNavigatorTree();
       });
 
       // Icon
       const icon = document.createElement('span');
-      icon.className = 'binder-item-icon';
+      icon.className = 'navigator-item-icon';
       if (item.type === 'folder') {
         icon.textContent = isExpanded ? '📂' : '📁';
       } else {
-        icon.textContent = rootType === 'research' ? '📝' : '📄';
+        icon.textContent = rootType === 'reference' ? '📝' : '📄';
       }
 
       // Title
       const title = document.createElement('span');
-      title.className = 'binder-item-title';
+      title.className = 'navigator-item-title';
       title.textContent = item.title;
       title.title = item.title;
 
       // Inline Action Buttons
       const actions = document.createElement('div');
-      actions.className = 'binder-item-actions';
+      actions.className = 'navigator-item-actions';
 
-      if (rootType === 'trash') {
+      if (rootType === 'rubbish') {
         const restoreBtn = document.createElement('button');
-        restoreBtn.className = 'binder-item-action-btn';
+        restoreBtn.className = 'navigator-item-action-btn';
         restoreBtn.title = 'Restore item';
         restoreBtn.textContent = '↩';
         restoreBtn.addEventListener('click', async (e) => {
           e.stopPropagation();
-          await restoreFromTrash(item.id);
-          await refreshBinderItems();
+          await restoreFromRubbish(item.id);
+          await refreshNavigatorItems();
           triggerAutoGitSync();
         });
         actions.appendChild(restoreBtn);
 
         const permDelBtn = document.createElement('button');
-        permDelBtn.className = 'binder-item-action-btn';
+        permDelBtn.className = 'navigator-item-action-btn';
         permDelBtn.title = 'Delete permanently';
         permDelBtn.textContent = '✕';
         permDelBtn.addEventListener('click', async (e) => {
           e.stopPropagation();
           if (confirm(`Permanently delete "${item.title}"? This cannot be undone.`)) {
             await deleteItemPermanently(item.id);
-            await refreshBinderItems();
+            await refreshNavigatorItems();
           }
         });
         actions.appendChild(permDelBtn);
       } else {
         if (item.type === 'folder') {
           const addDocBtn = document.createElement('button');
-          addDocBtn.className = 'binder-item-action-btn';
+          addDocBtn.className = 'navigator-item-action-btn';
           addDocBtn.title = 'Add page inside folder';
           addDocBtn.textContent = '+📄';
           addDocBtn.addEventListener('click', async (e) => {
@@ -417,9 +431,9 @@ function renderTreeBranch(rootType, containerEl, query = '') {
               parentId: item.id,
               rootType: item.root_type,
               type: 'document',
-              title: 'Untitled Scene'
+              title: 'Untitled Page'
             });
-            await refreshBinderItems();
+            await refreshNavigatorItems();
             selectItem(newDoc.id, state.activePaneTarget);
             triggerAutoGitSync();
           });
@@ -427,7 +441,7 @@ function renderTreeBranch(rootType, containerEl, query = '') {
         }
 
         const renameBtn = document.createElement('button');
-        renameBtn.className = 'binder-item-action-btn';
+        renameBtn.className = 'navigator-item-action-btn';
         renameBtn.title = 'Rename item';
         renameBtn.textContent = '✏️';
         renameBtn.addEventListener('click', (e) => {
@@ -437,29 +451,29 @@ function renderTreeBranch(rootType, containerEl, query = '') {
         actions.appendChild(renameBtn);
 
         const dupBtn = document.createElement('button');
-        dupBtn.className = 'binder-item-action-btn';
+        dupBtn.className = 'navigator-item-action-btn';
         dupBtn.title = 'Duplicate item';
         dupBtn.textContent = '📋';
         dupBtn.addEventListener('click', async (e) => {
           e.stopPropagation();
           const clone = await duplicateItem(item.id);
-          await refreshBinderItems();
+          await refreshNavigatorItems();
           if (clone) selectItem(clone.id, state.activePaneTarget);
           triggerAutoGitSync();
         });
         actions.appendChild(dupBtn);
 
-        const trashBtn = document.createElement('button');
-        trashBtn.className = 'binder-item-action-btn';
-        trashBtn.title = 'Move to Trash';
-        trashBtn.textContent = '🗑️';
-        trashBtn.addEventListener('click', async (e) => {
+        const rubbishBtn = document.createElement('button');
+        rubbishBtn.className = 'navigator-item-action-btn';
+        rubbishBtn.title = 'Move to Rubbish';
+        rubbishBtn.textContent = '🗑️';
+        rubbishBtn.addEventListener('click', async (e) => {
           e.stopPropagation();
-          await moveToTrash(item.id);
-          await refreshBinderItems();
+          await moveToRubbish(item.id);
+          await refreshNavigatorItems();
           triggerAutoGitSync();
         });
-        actions.appendChild(trashBtn);
+        actions.appendChild(rubbishBtn);
       }
 
       row.appendChild(chevron);
@@ -474,7 +488,7 @@ function renderTreeBranch(rootType, containerEl, query = '') {
 
       // Double-click to rename
       row.addEventListener('dblclick', () => {
-        if (rootType !== 'trash') {
+        if (rootType !== 'rubbish') {
           startInlineRename(item, title);
         }
       });
@@ -516,7 +530,7 @@ function startInlineRename(item, titleElem) {
   const currentTitle = item.title;
   const input = document.createElement('input');
   input.type = 'text';
-  input.className = 'binder-search-input';
+  input.className = 'navigator-search-input';
   input.value = currentTitle;
   input.style.padding = '2px 4px';
   input.style.fontSize = '0.85rem';
@@ -526,7 +540,7 @@ function startInlineRename(item, titleElem) {
     if (newTitle !== currentTitle) {
       item.title = newTitle;
       await saveItem(item);
-      await refreshBinderItems();
+      await refreshNavigatorItems();
       triggerAutoGitSync();
     } else {
       titleElem.textContent = currentTitle;
@@ -632,7 +646,7 @@ function setupItemDragAndDrop(liElem, item) {
     });
 
     clearDragClasses();
-    await refreshBinderItems();
+    await refreshNavigatorItems();
     triggerAutoGitSync();
   });
 }
@@ -644,7 +658,7 @@ function clearDragClasses() {
 }
 
 // -------------------------------------------------------------
-// Document Selection & Scrivenings Mode
+// Document Selection & Continuous View Mode
 // -------------------------------------------------------------
 
 export async function selectItem(itemId, targetPane = 'primary') {
@@ -666,15 +680,15 @@ export async function selectItem(itemId, targetPane = 'primary') {
 
   if (item.type === 'folder') {
     iconEl.textContent = '📁';
-    modeBadgeEl.textContent = 'Scrivenings';
+    modeBadgeEl.textContent = 'Continuous View';
     // Collect all descendant documents
     const descendants = collectDescendantDocuments(item.id, item.root_type);
-    editor.loadScrivenings(item, descendants);
+    editor.loadContinuousView(item, descendants);
 
     const folderWords = descendants.reduce((acc, d) => acc + calculateWordCount(d.content || ''), 0);
     document.getElementById('stat-active-section').textContent = `${folderWords.toLocaleString('en-GB')} words`;
   } else {
-    iconEl.textContent = item.root_type === 'research' ? '📝' : '📄';
+    iconEl.textContent = item.root_type === 'reference' ? '📝' : '📄';
     modeBadgeEl.textContent = 'Document';
     editor.loadDocument(item);
 
@@ -691,7 +705,7 @@ export async function selectItem(itemId, targetPane = 'primary') {
     }
   }
 
-  renderBinderTree();
+  renderNavigatorTree();
 }
 
 function collectDescendantDocuments(folderId, rootType) {
@@ -717,7 +731,7 @@ function collectDescendantDocuments(folderId, rootType) {
 }
 
 async function handleEditorSave(saveData) {
-  if (saveData.isScrivenings) {
+  if (saveData.isContinuous) {
     for (const update of saveData.updates) {
       const doc = await getItem(update.id);
       if (doc) {
@@ -729,7 +743,7 @@ async function handleEditorSave(saveData) {
     await saveItem(saveData.item);
   }
 
-  await refreshBinderItems();
+  await refreshNavigatorItems();
   updateGlobalManuscriptStats();
   triggerAutoGitSync();
 }
@@ -857,11 +871,11 @@ function toggleSplitScreen() {
     paneSecondary.style.display = 'flex';
     splitBtn.classList.add('active');
 
-    // If secondary has no item yet, select a research note or second document
+    // If secondary has no item yet, select a Reference note or second document
     if (!state.secondaryItemId) {
-      const researchItem = state.allItems.find(i => i.root_type === 'research') || state.allItems[1];
-      if (researchItem) {
-        selectItem(researchItem.id, 'secondary');
+      const referenceItem = state.allItems.find(i => i.root_type === 'reference' && i.type === 'document') || state.allItems[1];
+      if (referenceItem) {
+        selectItem(referenceItem.id, 'secondary');
       }
     }
   } else {
@@ -873,20 +887,20 @@ function toggleSplitScreen() {
   highlightActivePane();
 }
 
-function setupBinderGlobalEvents() {
-  // Binder Fonts & Appearance Button
-  const binderFontsBtn = document.getElementById('btn-binder-fonts');
-  if (binderFontsBtn) {
-    binderFontsBtn.addEventListener('click', () => {
+function setupNavigatorGlobalEvents() {
+  // Navigator Fonts & Appearance Button
+  const navigatorFontsBtn = document.getElementById('btn-navigator-fonts');
+  if (navigatorFontsBtn) {
+    navigatorFontsBtn.addEventListener('click', () => {
       openTypographyModal();
     });
   }
 
   // Search filter
-  const searchInput = document.getElementById('binder-search');
+  const searchInput = document.getElementById('navigator-search');
   searchInput.addEventListener('input', (e) => {
     state.searchQuery = e.target.value;
-    renderBinderTree();
+    renderNavigatorTree();
   });
 
   // + Page Button
@@ -897,10 +911,10 @@ function setupBinderGlobalEvents() {
       parentId: targetParentId,
       rootType: 'manuscript',
       type: 'document',
-      title: 'New Scene'
+      title: 'New Page'
     });
     if (targetParentId) state.expandedFolderIds.add(targetParentId);
-    await refreshBinderItems();
+    await refreshNavigatorItems();
     selectItem(newDoc.id, state.activePaneTarget);
     triggerAutoGitSync();
   });
@@ -916,24 +930,24 @@ function setupBinderGlobalEvents() {
       title: 'New Chapter'
     });
     if (targetParentId) state.expandedFolderIds.add(targetParentId);
-    await refreshBinderItems();
+    await refreshNavigatorItems();
     selectItem(newFolder.id, state.activePaneTarget);
     triggerAutoGitSync();
   });
 
-  // Empty Trash Button
-  document.getElementById('btn-empty-trash').addEventListener('click', async (e) => {
+  // Empty Rubbish Button
+  document.getElementById('btn-empty-rubbish').addEventListener('click', async (e) => {
     e.stopPropagation();
-    if (confirm('Permanently empty all items in the Trash? This cannot be undone.')) {
-      await emptyTrash(state.currentProject.id);
-      await refreshBinderItems();
+    if (confirm('Permanently empty all items in Rubbish? This cannot be undone.')) {
+      await emptyRubbish(state.currentProject.id);
+      await refreshNavigatorItems();
     }
   });
 
   // Root Headers toggle expand
   setupRootHeaderToggle('manuscript');
-  setupRootHeaderToggle('research');
-  setupRootHeaderToggle('trash');
+  setupRootHeaderToggle('reference');
+  setupRootHeaderToggle('rubbish');
 }
 
 function getTargetParentForNewItem() {
@@ -950,7 +964,7 @@ function setupRootHeaderToggle(rootType) {
   const list = document.getElementById(`tree-${rootType}`);
 
   header.addEventListener('click', (e) => {
-    if (e.target.closest('#btn-empty-trash')) return;
+    if (e.target.closest('#btn-empty-rubbish')) return;
 
     const isVisible = list.style.display !== 'none';
     if (isVisible) {
@@ -962,10 +976,10 @@ function setupRootHeaderToggle(rootType) {
     }
   });
 
-  // Double click root header opens scrivenings for entire root!
+  // Double click root header opens Continuous View for entire root
   header.addEventListener('dblclick', () => {
-    const docs = state.allItems.filter(i => i.root_type === rootType && i.type === 'document');
-    primaryEditor.loadScrivenings({ title: `${rootType.toUpperCase()} (All Content)` }, docs);
+    const docs = collectDescendantDocuments(null, rootType);
+    primaryEditor.loadContinuousView({ title: `${rootType.toUpperCase()} (All Content)` }, docs);
   });
 }
 
@@ -1066,15 +1080,24 @@ async function openProjectModal() {
     <h4>Create New Project</h4>
     <div class="form-group" style="margin-top: 10px;">
       <label>Project Title</label>
-      <input type="text" id="new-project-title-input" class="form-control" placeholder="e.g., The Clockwork Sovereign" />
+      <input type="text" id="new-project-title-input" class="form-control" placeholder="e.g., My New Book" />
     </div>
     <div class="form-group">
       <label>Author</label>
-      <input type="text" id="new-project-author-input" class="form-control" placeholder="e.g., A. C. Croft" value="${state.currentProject.author || ''}" />
+      <input type="text" id="new-project-author-input" class="form-control" placeholder="e.g., Your Name" value="${state.currentProject.author || ''}" />
     </div>
   `;
 
   renderModal('Manage Projects', listHtml, [
+    {
+      label: 'Create Example Project',
+      primary: false,
+      onClick: async () => {
+        const exampleProj = await createExampleProject();
+        closeModal();
+        await loadProject(exampleProj.id);
+      }
+    },
     {
       label: 'Create Project',
       primary: true,
@@ -1152,7 +1175,7 @@ async function openFolderSyncModal() {
         │   ├── 01-chapter-one/<br>
         │   │   ├── 01-scene-one.md<br>
         │   │   └── 02-scene-two.md<br>
-        └── Research/<br>
+        └── Reference/<br>
             └── 01-characters.md
       </div>
   `;
@@ -1168,7 +1191,7 @@ async function openFolderSyncModal() {
       <div style="padding: 10px; background: var(--success-light); color: var(--success-color); border-radius: 6px; font-weight: 500; margin-bottom: 12px;">
         ✓ Linked to local folder: <strong>${dirHandle.name}</strong>
       </div>
-      <p>Changes in your Binder are automatically written to disk. You can also trigger an immediate push or pull external edits below.</p>
+      <p>Changes in your Navigator are automatically written to disk. You can also trigger an immediate push or pull external edits below.</p>
     `;
   } else {
     bodyHtml += `
@@ -1200,10 +1223,10 @@ async function openFolderSyncModal() {
         label: 'Pull from Disk (Reload external Git changes)',
         primary: false,
         onClick: async () => {
-          if (confirm('Reload changes from disk? External files will be merged and updated in your Binder.')) {
+          if (confirm('Reload changes from disk? External files will be merged and updated in your Navigator.')) {
             const res = await pullProjectFromDisk(state.currentProject);
             if (res.success) {
-              await refreshBinderItems();
+              await refreshNavigatorItems();
               alert('Successfully reloaded from disk.');
               closeModal();
             } else {
@@ -1295,7 +1318,7 @@ function openImportModal() {
     const text = await file.text();
     const tree = parseMarkdownToTree(text, file.name);
     await insertParsedTreeIntoProject(state.currentProject.id, 'manuscript', null, tree);
-    await refreshBinderItems();
+    await refreshNavigatorItems();
     closeModal();
     alert(`Successfully imported and split "${file.name}" into the Manuscript.`);
     triggerAutoGitSync();
@@ -1320,9 +1343,9 @@ function openImportModal() {
         await insertParsedTreeIntoProject(state.currentProject.id, 'manuscript', null, parsed.manuscriptItems);
       }
       if (parsed.researchItems.length > 0) {
-        await insertParsedTreeIntoProject(state.currentProject.id, 'research', null, parsed.researchItems);
+        await insertParsedTreeIntoProject(state.currentProject.id, 'reference', null, parsed.researchItems);
       }
-      await refreshBinderItems();
+      await refreshNavigatorItems();
       closeModal();
       alert(`Successfully imported Scrivener project "${parsed.title}".`);
       triggerAutoGitSync();
@@ -1370,7 +1393,7 @@ function openCompileModal() {
   const bodyHtml = `
     <div>
       <div class="form-group">
-        <label>Select Items to Include in Compilation</label>
+        <label>Select Items to Include in Export</label>
         ${treeCheckboxesHtml}
       </div>
 
@@ -1406,9 +1429,9 @@ function openCompileModal() {
     </div>
   `;
 
-  renderModal('Compile Manuscript', bodyHtml, [
+  renderModal('Export Manuscript', bodyHtml, [
     {
-      label: 'Compile & Export',
+      label: 'Export',
       primary: true,
       onClick: () => {
         const format = document.getElementById('compile-format').value;
@@ -1425,7 +1448,7 @@ function openCompileModal() {
         const selectedItems = flattened.filter(i => selectedIds.has(i.id));
 
         if (selectedItems.length === 0) {
-          alert('Please select at least one document or folder to compile.');
+          alert('Please select at least one document or folder to export.');
           return;
         }
 
@@ -1467,7 +1490,92 @@ function openCompileModal() {
   ]);
 }
 
-// 5. Typography & Interface Appearance Modal
+// 5. Insert / Edit Link Modal
+function openLinkModal({ editor, label = '', url = '', existingAnchor = null, savedRange = null }) {
+  const safeVal = (s = '') => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const isEditing = Boolean(existingAnchor);
+
+  const bodyHtml = `
+    <div>
+      <div class="form-group">
+        <label for="link-url-input">URL</label>
+        <input type="url" id="link-url-input" class="form-control" placeholder="https://example.com" value="${safeVal(url)}" />
+        <p class="form-help" style="margin-top: 6px;">Supports <code>https://</code>, <code>http://</code>, and <code>mailto:</code> links. You can also type bare <code>https://</code> URLs or Markdown <code>[text](https://...)</code> directly in the editor.</p>
+      </div>
+      <div class="form-group">
+        <label for="link-label-input">Link Text (optional)</label>
+        <input type="text" id="link-label-input" class="form-control" placeholder="e.g., Historical Reference" value="${safeVal(label)}" />
+      </div>
+    </div>
+  `;
+
+  const applyLink = () => {
+    const urlInput = document.getElementById('link-url-input');
+    const labelInput = document.getElementById('link-label-input');
+    const rawUrl = urlInput.value.trim();
+    if (!rawUrl) {
+      urlInput.focus();
+      return;
+    }
+    const ok = editor.insertOrUpdateLink({
+      url: rawUrl,
+      label: labelInput.value,
+      savedRange,
+      existingAnchor
+    });
+    if (!ok) {
+      alert('Please enter a valid web address (e.g. https://example.com) or mailto: link.');
+      return;
+    }
+    closeModal();
+  };
+
+  const buttons = [
+    {
+      label: isEditing ? 'Update Link' : 'Insert Link',
+      primary: true,
+      onClick: applyLink
+    }
+  ];
+
+  if (isEditing) {
+    buttons.push({
+      label: 'Remove Link',
+      primary: false,
+      onClick: () => {
+        editor.removeLink(existingAnchor);
+        closeModal();
+      }
+    });
+  }
+
+  buttons.push({
+    label: 'Cancel',
+    primary: false,
+    onClick: closeModal
+  });
+
+  renderModal(isEditing ? 'Edit Link' : 'Insert Link', bodyHtml, buttons);
+
+  const urlInput = document.getElementById('link-url-input');
+  const labelInput = document.getElementById('link-label-input');
+  urlInput.focus();
+  urlInput.select();
+
+  [urlInput, labelInput].forEach(inp => {
+    inp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        applyLink();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        closeModal();
+      }
+    });
+  });
+}
+
+// 6. Typography & Interface Appearance Modal
 function openTypographyModal() {
   const t = state.typography || typographyDefaults;
 
@@ -1515,7 +1623,7 @@ function openTypographyModal() {
       <!-- Interface Typography -->
       <div class="form-group">
         <label>Interface (UI) Font</label>
-        <p class="form-help" style="margin-bottom: 6px;">Controls menus, binder sidebar, toolbars, and buttons.</p>
+        <p class="form-help" style="margin-bottom: 6px;">Controls menus, navigator sidebar, toolbars, and buttons.</p>
         ${uiFontChips}
       </div>
 
@@ -1536,7 +1644,7 @@ function openTypographyModal() {
       <!-- Manuscript Writing Typography -->
       <div class="form-group">
         <label>Manuscript Writing Font</label>
-        <p class="form-help" style="margin-bottom: 6px;">Controls editor and continuous scroll (Scrivenings) canvases.</p>
+        <p class="form-help" style="margin-bottom: 6px;">Controls editor and Continuous View canvases.</p>
         ${editorFontChips}
       </div>
 
@@ -1565,7 +1673,7 @@ function openTypographyModal() {
       <div class="typography-preview-card">
         <div class="typography-preview-title">Live Preview</div>
         <div class="typography-preview-sample" id="modal-live-preview">
-          The bells of St. Jude’s rang across London. Julian adjusted his woollen coat, gazing into the subterranean vaults with keen determination.
+          Lorem ipsum dolor sit amet, consectetur adipiscing elit. Adjust your manuscript font, text size, and line spacing here to preview comfortable long-form reading.
         </div>
       </div>
     </div>
@@ -1701,15 +1809,15 @@ function openHelpModal() {
         <strong>Manuscript Studio</strong> is a fast, local-first writing environment built for long manuscripts, novels, and research. All projects are stored in your browser's IndexedDB database and can be synchronised directly to a local Git directory.
       </div>
 
-      <!-- Section 1: The Binder -->
+      <!-- Section 1: The Navigator -->
       <div style="margin-bottom: 18px;">
-        <h4 style="font-size: 1.05rem; margin-bottom: 6px;">1. The Binder & Project Hierarchy</h4>
+        <h4 style="font-size: 1.05rem; margin-bottom: 6px;">1. The Navigator & Project Hierarchy</h4>
         <ul style="padding-left: 20px; margin-bottom: 8px;">
-          <li><strong>Manuscript:</strong> Holds the parts, chapters, and scenes of your book. Only items in Manuscript are exported when compiling.</li>
-          <li><strong>Research:</strong> Character sheets, world-building lore, timelines, and reference notes. Kept separate from your draft but easily viewable side-by-side.</li>
-          <li><strong>Trash:</strong> Recoverable holding area for discarded scenes. Items can be restored at any time or emptied permanently.</li>
+          <li><strong>Manuscript:</strong> Holds the parts, chapters, and pages of your book. Only items in Manuscript are included when exporting.</li>
+          <li><strong>Reference:</strong> Outlines, character sheets, world-building lore, timelines, and background notes. Kept separate from your draft but easily viewable side-by-side.</li>
+          <li><strong>Rubbish:</strong> Recoverable holding area for discarded pages. Items can be restored at any time or emptied permanently.</li>
           <li><strong>Drag-and-Drop:</strong> Drag items up or down to reorder, or drop them directly into folders to nest them.</li>
-          <li><strong>Inline Renaming:</strong> Double-click any title in the Binder (or click the ✏️ pencil icon) to rename.</li>
+          <li><strong>Inline Renaming:</strong> Double-click any title in the Navigator (or click the ✏️ pencil icon) to rename.</li>
         </ul>
       </div>
 
@@ -1717,11 +1825,11 @@ function openHelpModal() {
 
       <!-- Section 2: Writing & Split-Screen -->
       <div style="margin-bottom: 18px;">
-        <h4 style="font-size: 1.05rem; margin-bottom: 6px;">2. Writing, Scrivenings & Split Screen</h4>
+        <h4 style="font-size: 1.05rem; margin-bottom: 6px;">2. Writing, Continuous View & Split Screen</h4>
         <ul style="padding-left: 20px; margin-bottom: 8px;">
-          <li><strong>Distraction-Free Editor:</strong> Supports Bold, Italic, Headings (H1/H2/H3), Blockquotes, lists, and scene breaks (<code>***</code>). Content is saved automatically as clean Markdown.</li>
-          <li><strong>Continuous Scroll (Scrivenings Mode):</strong> Click any Chapter folder or Part folder to view and edit all its child scenes stacked vertically in a single continuous canvas.</li>
-          <li><strong>Split-Screen Workspace (<code>Ctrl+\\</code>):</strong> Click the <strong>◫ Split Screen</strong> button in the top bar to open two independent panes side-by-side (e.g. drafting on the left while reading research notes on the right).</li>
+          <li><strong>Distraction-Free Editor:</strong> Supports Bold, Italic, Headings (H1/H2/H3), Blockquotes, lists, links (<code>Ctrl+K</code>, Markdown <code>[text](https://...)</code>, or automatic <code>https://</code> links), and scene breaks (<code>***</code>). Content is saved automatically as clean Markdown.</li>
+          <li><strong>Continuous View:</strong> Click any Chapter folder or Part folder to view and edit all its child pages stacked vertically in a single continuous canvas.</li>
+          <li><strong>Split-Screen Workspace (<code>Ctrl+\\</code>):</strong> Click the <strong>◫ Split Screen</strong> button in the top bar to open two independent panes side-by-side (e.g. drafting on the left while reading Reference notes on the right).</li>
         </ul>
       </div>
 
@@ -1732,9 +1840,9 @@ function openHelpModal() {
         <h4 style="font-size: 1.05rem; margin-bottom: 6px;">3. Git-Friendly Folder Synchronisation & Importers</h4>
         <ul style="padding-left: 20px; margin-bottom: 8px;">
           <li><strong>Link Local Folder:</strong> Click <strong>Link Local Folder</strong> in the top bar to mirror your active project into clean numbered Markdown files on disk (e.g. <code>Manuscript/01-chapter-one/01-scene.md</code>) for clean Git diffs.</li>
-          <li><strong>Pull from Disk:</strong> If you run <code>git pull</code> or edit files externally, use Pull from Disk to refresh your Binder.</li>
+          <li><strong>Pull from Disk:</strong> If you run <code>git pull</code> or edit files externally, use Pull from Disk to refresh your Navigator.</li>
           <li><strong>File Importer:</strong> Import <code>.md</code> and <code>.txt</code> files with automatic heading splitting, or import entire Scrivener <code>.scriv</code> projects with XML manifest and RTF parsing.</li>
-          <li><strong>Compile:</strong> Export your manuscript to <strong>Print / PDF</strong>, <strong>Markdown</strong>, <strong>HTML</strong>, or <strong>Plain Text</strong> with customisable typography and chapter page breaks.</li>
+          <li><strong>Export:</strong> Export your manuscript to <strong>Print / PDF</strong>, <strong>Markdown</strong>, <strong>HTML</strong>, or <strong>Plain Text</strong> with customisable typography and chapter page breaks.</li>
         </ul>
       </div>
 
@@ -1754,6 +1862,7 @@ function openHelpModal() {
             <tr style="border-bottom: 1px solid var(--border-subtle);"><td style="padding: 6px 8px;">Add New Page</td><td style="padding: 6px 8px;"><code>Ctrl + N</code> (or <code>Cmd + N</code>)</td></tr>
             <tr style="border-bottom: 1px solid var(--border-subtle);"><td style="padding: 6px 8px;">Toggle Split-Screen</td><td style="padding: 6px 8px;"><code>Ctrl + \\</code> (or <code>Cmd + \\</code>)</td></tr>
             <tr style="border-bottom: 1px solid var(--border-subtle);"><td style="padding: 6px 8px;">Bold / Italic / Underline</td><td style="padding: 6px 8px;"><code>Ctrl + B</code> / <code>Ctrl + I</code> / <code>Ctrl + U</code></td></tr>
+            <tr style="border-bottom: 1px solid var(--border-subtle);"><td style="padding: 6px 8px;">Insert / Edit Link</td><td style="padding: 6px 8px;"><code>Ctrl + K</code> (or <code>Cmd + K</code>)</td></tr>
             <tr style="border-bottom: 1px solid var(--border-subtle);"><td style="padding: 6px 8px;">Headings (H1 / H2 / H3)</td><td style="padding: 6px 8px;"><code>Ctrl + 1</code> / <code>Ctrl + 2</code> / <code>Ctrl + 3</code></td></tr>
             <tr style="border-bottom: 1px solid var(--border-subtle);"><td style="padding: 6px 8px;">Increase / Decrease Font Size</td><td style="padding: 6px 8px;"><code>Ctrl + =</code> / <code>Ctrl + -</code></td></tr>
             <tr style="border-bottom: 1px solid var(--border-subtle);"><td style="padding: 6px 8px;">Force Immediate Save</td><td style="padding: 6px 8px;"><code>Ctrl + S</code></td></tr>
@@ -1766,22 +1875,22 @@ function openHelpModal() {
 
   renderModal('Studio User Guide & Reference Manual', bodyHtml, [
     {
-      label: 'Add Guide to Research Notes',
+      label: 'Add Guide to Reference',
       primary: false,
       onClick: async () => {
-        // Create a research note with the guide content
+        // Create a reference note with the guide content
         const guideDoc = await createItem({
           projectId: state.currentProject.id,
           parentId: null,
-          rootType: 'research',
+          rootType: 'reference',
           type: 'document',
           title: 'Manuscript Studio Manual',
-          content: `# Manuscript Studio User Guide\n\n- **Binder:** Reorder scenes and folders by dragging.\n- **Scrivenings Mode:** Click any folder to read all scenes stacked vertically.\n- **Split Screen:** Press Ctrl+\\ to view research notes side-by-side with your active scene.\n- **Git Sync:** Link a local directory to export clean numbered Markdown files for Git.\n- **Compilation:** Click Compile in the top bar to export to PDF, HTML, Markdown, or Plain Text.`
+          content: `# Manuscript Studio User Guide\n\n- **Navigator:** Reorder pages and folders by dragging.\n- **Continuous View:** Click any folder to read and edit all pages stacked vertically.\n- **Split Screen:** Press Ctrl+\\ to view Reference notes side-by-side with your active page.\n- **Git Sync:** Link a local directory to export clean numbered Markdown files for Git.\n- **Export:** Click Export in the top bar to export to PDF, HTML, Markdown, or Plain Text.`
         });
-        await refreshBinderItems();
+        await refreshNavigatorItems();
         selectItem(guideDoc.id, state.activePaneTarget);
         closeModal();
-        alert('User guide added to your Research folder for quick side-by-side reference!');
+        alert('User guide added to your Reference folder for quick side-by-side viewing!');
       }
     },
     {

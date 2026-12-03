@@ -3,12 +3,12 @@
  */
 
 import assert from 'node:assert';
-import { markdownToHtml, htmlToMarkdown, calculateWordCount, calculateStats } from './editor.js';
+import { markdownToHtml, htmlToMarkdown, calculateWordCount, calculateStats, sanitizeUrl, normaliseInputUrl } from './editor.js';
 import { rtfToMarkdown, parseMarkdownToTree } from './importer.js';
 import { slugify } from './fs-sync.js';
 import { compileManuscript } from './compiler.js';
 
-console.log('--- Running Scrivener Suite Unit Tests ---');
+console.log('--- Running Manuscript Studio Unit Tests ---');
 
 // 1. Slugify tests
 assert.strictEqual(slugify('Chapter One: The Fog at Midnight'), 'chapter-one-the-fog-at-midnight');
@@ -34,6 +34,21 @@ assert(htmlOutput.includes('<hr>'), 'HR divider missing');
 assert(htmlOutput.includes('<strong>bold</strong>'), 'Bold tag missing');
 assert(htmlOutput.includes('<em>italic</em>'), 'Italic tag missing');
 console.log('✓ Markdown to HTML tests passed');
+
+// 3b. Links: standard Markdown links, bare https:// auto-links, underscores, punctuation, and XSS safety
+const linkMd = 'Visit [Example Docs](https://example.com/a_b_c) or https://example.org/wiki/Book_(novel). Ignore `https://code.example.com` and [bad](javascript:alert(1)).';
+const linkHtml = markdownToHtml(linkMd);
+assert(linkHtml.includes('<a href="https://example.com/a_b_c" target="_blank" rel="noopener noreferrer"'), 'Markdown link missing or mangled underscores');
+assert(linkHtml.includes('>Example Docs</a>'), 'Markdown link label missing');
+assert(linkHtml.includes('<a href="https://example.org/wiki/Book_(novel)" target="_blank" rel="noopener noreferrer"'), 'Bare https auto-link failed on balanced parens');
+assert(linkHtml.includes('Book_(novel)</a>.'), 'Trailing full stop should stay outside auto-linked URL');
+assert(linkHtml.includes('<code>https://code.example.com</code>'), 'Inline code URL should not be auto-linked');
+assert(!linkHtml.includes('href="javascript:'), 'Unsafe javascript: URL must not be rendered as href');
+assert.strictEqual(sanitizeUrl('javascript:alert(1)'), null);
+assert.strictEqual(normaliseInputUrl('example.com/notes'), 'https://example.com/notes');
+assert.strictEqual(normaliseInputUrl('javascript:alert(1)'), null);
+assert.strictEqual(calculateWordCount('Read [my guide](https://example.com/very/long/url) now.'), 4);
+console.log('✓ Link parsing, auto-linking, and sanitisation tests passed');
 
 // 4. RTF to Markdown
 const rtfSample = '{\\rtf1\\ansi\\ansicpg1252\\deff0{\\fonttbl{\\f0\\fnil Georgia;}}\\pard\\b Chapter One\\b0\\par\\par The cold mist enveloped London.\\par}';

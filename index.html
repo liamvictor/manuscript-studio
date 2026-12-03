@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#2c5e8a" />
-  <meta name="description" content="Personal Scrivener-style writing studio with Git folder sync, drag-and-drop binder, and offline PWA support." />
+  <meta name="description" content="Personal long-form writing studio with Git folder sync, drag-and-drop navigator, and offline PWA support." />
   <title>Manuscript Studio</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
@@ -20,7 +20,7 @@
           <span>Manuscript</span>
         </div>
         <button class="project-selector-btn" id="project-selector-btn" title="Switch or manage projects">
-          <span id="active-project-title">The Shadow of St. Jude’s</span>
+          <span id="active-project-title">Example Manuscript</span>
           <span style="font-size: 0.7rem;">▼</span>
         </button>
       </div>
@@ -45,9 +45,9 @@
           <span>📥</span>
           <span>Import</span>
         </button>
-        <button class="nav-btn primary" id="btn-compile-modal" title="Compile and export manuscript to PDF, HTML, Markdown or Text">
+        <button class="nav-btn primary" id="btn-compile-modal" title="Export manuscript to PDF, HTML, Markdown or Text">
           <span>📑</span>
-          <span>Compile</span>
+          <span>Export</span>
         </button>
         <button class="icon-btn" id="btn-theme-toggle" title="Toggle Light / Dark theme">
           <span id="theme-icon">🌙</span>
@@ -60,16 +60,16 @@
 
     <!-- Main Workspace Frame -->
     <main id="main-frame">
-      <!-- Binder Sidebar -->
-      <aside id="binder-sidebar">
-        <div class="binder-header">
-          <div class="binder-title-row">
-            <span class="binder-heading">Binder</span>
-            <div class="binder-action-group">
-              <button class="icon-btn" id="btn-binder-fonts" title="Change interface and editor fonts & sizes" style="font-weight: 700; font-size: 0.8rem; padding: 4px 6px;">
+      <!-- Navigator Sidebar -->
+      <aside id="navigator-sidebar">
+        <div class="navigator-header">
+          <div class="navigator-title-row">
+            <span class="navigator-heading">Navigator</span>
+            <div class="navigator-action-group">
+              <button class="icon-btn" id="btn-navigator-fonts" title="Change interface and editor fonts & sizes" style="font-weight: 700; font-size: 0.8rem; padding: 4px 6px;">
                 <span>Aa</span>
               </button>
-              <button class="icon-btn" id="btn-add-page" title="Add new document / scene (+ Page)">
+              <button class="icon-btn" id="btn-add-page" title="Add new page (+ Page)">
                 <span>+ 📄 Page</span>
               </button>
               <button class="icon-btn" id="btn-add-folder" title="Add new folder / chapter (+ Folder)">
@@ -77,50 +77,50 @@
               </button>
             </div>
           </div>
-          <input type="text" id="binder-search" class="binder-search-input" placeholder="Search manuscript and notes…" aria-label="Search binder items" />
+          <input type="text" id="navigator-search" class="navigator-search-input" placeholder="Search manuscript and notes…" aria-label="Search navigator items" />
         </div>
 
-        <div class="binder-tree-container" id="binder-tree-container">
+        <div class="navigator-tree-container" id="navigator-tree-container">
           <!-- Manuscript Root -->
-          <div class="binder-root-section" data-root="manuscript">
-            <div class="binder-root-header" id="root-header-manuscript" data-root="manuscript">
-              <div class="binder-root-left">
-                <span class="binder-chevron expanded" id="chevron-manuscript">▶</span>
+          <div class="navigator-root-section" data-root="manuscript">
+            <div class="navigator-root-header" id="root-header-manuscript" data-root="manuscript">
+              <div class="navigator-root-left">
+                <span class="navigator-chevron expanded" id="chevron-manuscript">▶</span>
                 <span>📖</span>
                 <strong>Manuscript</strong>
               </div>
               <span class="badge-count" id="count-manuscript">0</span>
             </div>
-            <ul class="binder-node-list" id="tree-manuscript"></ul>
+            <ul class="navigator-node-list" id="tree-manuscript"></ul>
           </div>
 
-          <!-- Research Root -->
-          <div class="binder-root-section" data-root="research">
-            <div class="binder-root-header" id="root-header-research" data-root="research">
-              <div class="binder-root-left">
-                <span class="binder-chevron expanded" id="chevron-research">▶</span>
+          <!-- Reference Root -->
+          <div class="navigator-root-section" data-root="reference">
+            <div class="navigator-root-header" id="root-header-reference" data-root="reference">
+              <div class="navigator-root-left">
+                <span class="navigator-chevron expanded" id="chevron-reference">▶</span>
                 <span>💡</span>
-                <strong>Research</strong>
+                <strong>Reference</strong>
               </div>
-              <span class="badge-count" id="count-research">0</span>
+              <span class="badge-count" id="count-reference">0</span>
             </div>
-            <ul class="binder-node-list" id="tree-research"></ul>
+            <ul class="navigator-node-list" id="tree-reference"></ul>
           </div>
 
-          <!-- Trash Root -->
-          <div class="binder-root-section" data-root="trash">
-            <div class="binder-root-header" id="root-header-trash" data-root="trash">
-              <div class="binder-root-left">
-                <span class="binder-chevron" id="chevron-trash">▶</span>
+          <!-- Rubbish Root -->
+          <div class="navigator-root-section" data-root="rubbish">
+            <div class="navigator-root-header" id="root-header-rubbish" data-root="rubbish">
+              <div class="navigator-root-left">
+                <span class="navigator-chevron" id="chevron-rubbish">▶</span>
                 <span>🗑️</span>
-                <strong>Trash</strong>
+                <strong>Rubbish</strong>
               </div>
               <div style="display: flex; align-items: center; gap: 4px;">
-                <span class="badge-count" id="count-trash">0</span>
-                <button class="binder-item-action-btn" id="btn-empty-trash" title="Empty Trash permanently" style="font-size: 0.7rem;">Empty</button>
+                <span class="badge-count" id="count-rubbish">0</span>
+                <button class="navigator-item-action-btn" id="btn-empty-rubbish" title="Empty Rubbish permanently" style="font-size: 0.7rem;">Empty</button>
               </div>
             </div>
-            <ul class="binder-node-list" id="tree-trash" style="display: none;"></ul>
+            <ul class="navigator-node-list" id="tree-rubbish" style="display: none;"></ul>
           </div>
         </div>
       </aside>
@@ -153,6 +153,7 @@
             <button class="tool-btn" data-cmd="insertUnorderedList" title="Bullet List">• List</button>
             <button class="tool-btn" data-cmd="insertOrderedList" title="Numbered List">1. List</button>
             <button class="tool-btn" data-cmd="blockquote" title="Blockquote">” Quote</button>
+            <button class="tool-btn" data-cmd="link" title="Insert or Edit Link (Ctrl+K)">🔗 Link</button>
             <button class="tool-btn" data-cmd="scene-divider" title="Scene Divider (***)">*** Divider</button>
             <div class="tool-divider"></div>
             <button class="tool-btn font-quick-btn" id="btn-quick-font-dec-primary" title="Decrease editor font size (Ctrl+-)" style="font-weight: 700;">A−</button>
@@ -188,6 +189,7 @@
             <button class="tool-btn" data-cmd="heading" data-val="2" title="Heading 2">H2</button>
             <button class="tool-btn" data-cmd="paragraph" title="Paragraph">¶</button>
             <button class="tool-btn" data-cmd="insertUnorderedList" title="Bullet List">• List</button>
+            <button class="tool-btn" data-cmd="link" title="Insert or Edit Link (Ctrl+K)">🔗 Link</button>
             <button class="tool-btn" data-cmd="scene-divider" title="Scene Divider">***</button>
             <div class="tool-divider"></div>
             <button class="tool-btn font-quick-btn" id="btn-quick-font-dec-secondary" title="Decrease editor font size" style="font-weight: 700;">A−</button>

@@ -1,5 +1,5 @@
 /**
- * editor.js - Distraction-free WYSIWYG editor and Scrivenings continuous scroll engine
+ * editor.js - Distraction-free WYSIWYG editor and Continuous View scroll engine
  * Converts cleanly between contenteditable DOM and standard human-readable Markdown.
  */
 
@@ -113,9 +113,38 @@ export function markdownToHtml(md = '') {
   return finalHtml || '<p><br></p>';
 }
 
-function formatInline(text = '') {
-  let res = escapeHtml(text);
+export function sanitizeUrl(rawUrl = '') {
+  const trimmed = rawUrl.trim().replace(/&amp;/g, '&');
+  if (!trimmed) return null;
+  if (/^(https?:\/\/|mailto:|#|\/)/i.test(trimmed)) {
+    return trimmed;
+  }
+  return null;
+}
 
+export function normaliseInputUrl(rawUrl = '') {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  if (/^(https?:\/\/|mailto:|#|\/)/i.test(trimmed)) {
+    return trimmed;
+  }
+  // Reject dangerous schemes like javascript:, data:, vbscript:
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
+    return null;
+  }
+  return `https://${trimmed}`;
+}
+
+function escapeAttr(str = '') {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function formatEmphasis(str = '') {
+  let res = str;
   // Bold (** or __)
   res = res.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
   res = res.replace(/__(.*?)__/g, '<strong>$1</strong>');
@@ -126,9 +155,70 @@ function formatInline(text = '') {
 
   // Strikethrough (~~)
   res = res.replace(/~~(.*?)~~/g, '<del>$1</del>');
+  return res;
+}
 
-  // Inline code (`...`)
-  res = res.replace(/`([^`]+)`/g, '<code>$1</code>');
+function trimTrailingUrlPunctuation(url) {
+  let clean = url;
+  let trailing = '';
+  while (clean.length > 0) {
+    const last = clean[clean.length - 1];
+    if (/[.,;:!?]/.test(last)) {
+      trailing = last + trailing;
+      clean = clean.slice(0, -1);
+    } else if (last === ')') {
+      const opens = (clean.match(/\(/g) || []).length;
+      const closes = (clean.match(/\)/g) || []).length;
+      if (closes > opens) {
+        trailing = last + trailing;
+        clean = clean.slice(0, -1);
+      } else {
+        break;
+      }
+    } else {
+      break;
+    }
+  }
+  return { url: clean, trailing };
+}
+
+function buildAnchorHtml(href, labelHtml) {
+  return `<a href="${escapeAttr(href)}" target="_blank" rel="noopener noreferrer" title="Click for options or Ctrl+Click to open">${labelHtml}</a>`;
+}
+
+function formatInline(text = '') {
+  let res = escapeHtml(text);
+  const tokens = [];
+  const stash = (html) => {
+    const idx = tokens.length;
+    tokens.push(html);
+    return `\u0000TOK${idx}\u0000`;
+  };
+
+  // 1. Protect inline code (`...`) first so URLs/underscores inside code stay untouched
+  res = res.replace(/`([^`]+)`/g, (_, code) => stash(`<code>${code}</code>`));
+
+  // 2. Standard Markdown links: [label](url)
+  res = res.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (match, label, rawUrl) => {
+    const safeUrl = sanitizeUrl(rawUrl);
+    if (!safeUrl) return match;
+    return stash(buildAnchorHtml(safeUrl, formatEmphasis(label)));
+  });
+
+  // 3. Auto-link bare http:// and https:// URLs
+  res = res.replace(/(^|[\s(])(https?:\/\/[^\s<>"'\u0000]+)/gi, (match, prefix, rawUrl) => {
+    const decoded = rawUrl.replace(/&amp;/g, '&');
+    const { url, trailing } = trimTrailingUrlPunctuation(decoded);
+    const safeUrl = sanitizeUrl(url);
+    if (!safeUrl) return match;
+    return `${prefix}${stash(buildAnchorHtml(safeUrl, escapeHtml(safeUrl)))}${escapeHtml(trailing)}`;
+  });
+
+  // 4. Emphasis and strikethrough
+  res = formatEmphasis(res);
+
+  // 5. Restore protected tokens
+  res = res.replace(/\u0000TOK(\d+)\u0000/g, (_, i) => tokens[Number(i)]);
 
   return res;
 }
@@ -199,6 +289,15 @@ export function htmlToMarkdown(htmlOrNode) {
         return inner ? `~~${inner}~~` : '';
       case 'code':
         return inner ? `\`${inner}\`` : '';
+      case 'a': {
+        const href = sanitizeUrl(node.getAttribute('href') || '');
+        const label = inner.trim();
+        if (!href) return label;
+        if (label === href && /^https?:\/\//i.test(href)) {
+          return href;
+        }
+        return `[${label || href}](${href})`;
+      }
       case 'blockquote':
         const qLines = inner.trim().split('\n').filter(Boolean);
         return '\n\n' + qLines.map(l => `> ${l.trim()}`).join('\n') + '\n\n';
@@ -231,7 +330,9 @@ export function htmlToMarkdown(htmlOrNode) {
 export function calculateWordCount(textOrHtml = '') {
   if (!textOrHtml) return 0;
   // Strip HTML tags if present
-  const plainText = textOrHtml.replace(/<[^>]+>/g, ' ');
+  const plainText = textOrHtml
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '$1');
   // Strip markdown symbols
   const clean = plainText
     .replace(/[*#_~`>+\-]/g, ' ')
@@ -266,24 +367,28 @@ export class EditorInstance {
     toolbarEl,
     onSave,
     onStatsChange,
+    onRequestLink,
     debounceMs = 600
   }) {
     this.containerEl = containerEl;
     this.toolbarEl = toolbarEl;
     this.onSave = onSave;
     this.onStatsChange = onStatsChange;
+    this.onRequestLink = onRequestLink;
     this.debounceMs = debounceMs;
 
     this.activeItem = null;
     this.saveTimeout = null;
-    this.isScrivenings = false;
-    this.scriveningsDocs = [];
+    this.isContinuous = false;
+    this.continuousDocs = [];
+    this.linkPopoverEl = null;
 
     this.setupListeners();
   }
 
   setupListeners() {
     this.containerEl.addEventListener('input', () => {
+      this.hideLinkPopover();
       this.handleInput();
     });
 
@@ -291,7 +396,46 @@ export class EditorInstance {
       this.handleKeyDown(e);
     });
 
+    this.containerEl.addEventListener('paste', (e) => {
+      this.handlePaste(e);
+    });
+
+    this.containerEl.addEventListener('click', (e) => {
+      const anchor = e.target.closest('a[href]');
+      if (anchor && this.containerEl.contains(anchor)) {
+        const safeUrl = sanitizeUrl(anchor.getAttribute('href') || '');
+        if (!safeUrl) return;
+        if (e.ctrlKey || e.metaKey) {
+          e.preventDefault();
+          window.open(safeUrl, '_blank', 'noopener,noreferrer');
+          this.hideLinkPopover();
+          return;
+        }
+        e.preventDefault();
+        this.showLinkPopover(anchor, safeUrl);
+      } else {
+        this.hideLinkPopover();
+      }
+    });
+
+    document.addEventListener('click', (e) => {
+      if (
+        this.linkPopoverEl &&
+        !this.linkPopoverEl.contains(e.target) &&
+        !e.target.closest('a[href]')
+      ) {
+        this.hideLinkPopover();
+      }
+    });
+
     if (this.toolbarEl) {
+      this.toolbarEl.addEventListener('mousedown', (e) => {
+        // Preserve editor text selection when clicking toolbar buttons
+        if (e.target.closest('button[data-cmd]')) {
+          e.preventDefault();
+        }
+      });
+
       this.toolbarEl.addEventListener('click', (e) => {
         const btn = e.target.closest('button[data-cmd]');
         if (!btn) return;
@@ -303,8 +447,281 @@ export class EditorInstance {
     }
   }
 
+  getActiveAnchor() {
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return null;
+    let node = sel.anchorNode;
+    if (node && node.nodeType === Node.TEXT_NODE) node = node.parentElement;
+    const anchor = node ? node.closest('a[href]') : null;
+    return anchor && this.containerEl.contains(anchor) ? anchor : null;
+  }
+
+  captureSelectionRange() {
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return null;
+    const range = sel.getRangeAt(0);
+    if (!this.containerEl.contains(range.commonAncestorContainer)) return null;
+    return range.cloneRange();
+  }
+
+  requestLinkDialog(existingAnchor = null) {
+    this.hideLinkPopover();
+    const anchor = existingAnchor || this.getActiveAnchor();
+    const savedRange = this.captureSelectionRange();
+    const selectedText = anchor
+      ? anchor.textContent
+      : (savedRange ? savedRange.toString() : '');
+    const initialUrl = anchor
+      ? (anchor.getAttribute('href') || '')
+      : (/^https?:\/\//i.test(selectedText.trim()) ? selectedText.trim() : '');
+
+    if (this.onRequestLink) {
+      this.onRequestLink({
+        editor: this,
+        label: selectedText,
+        url: initialUrl,
+        existingAnchor: anchor,
+        savedRange
+      });
+    }
+  }
+
+  insertOrUpdateLink({ url, label, savedRange = null, existingAnchor = null }) {
+    const safeUrl = normaliseInputUrl(url);
+    if (!safeUrl) return false;
+    const linkLabel = (label || '').trim() || safeUrl;
+
+    if (existingAnchor && this.containerEl.contains(existingAnchor)) {
+      existingAnchor.setAttribute('href', safeUrl);
+      existingAnchor.setAttribute('target', '_blank');
+      existingAnchor.setAttribute('rel', 'noopener noreferrer');
+      existingAnchor.setAttribute('title', 'Click for options or Ctrl+Click to open');
+      existingAnchor.textContent = linkLabel;
+      this.handleInput();
+      return true;
+    }
+
+    const anchor = document.createElement('a');
+    anchor.setAttribute('href', safeUrl);
+    anchor.setAttribute('target', '_blank');
+    anchor.setAttribute('rel', 'noopener noreferrer');
+    anchor.setAttribute('title', 'Click for options or Ctrl+Click to open');
+    anchor.textContent = linkLabel;
+
+    const sel = window.getSelection();
+    let range = savedRange;
+    if (!range || !this.containerEl.contains(range.commonAncestorContainer)) {
+      const targetBody = this.isContinuous
+        ? this.containerEl.querySelector('.continuous-body')
+        : this.containerEl;
+      if (!targetBody) return false;
+      targetBody.focus();
+      range = document.createRange();
+      range.selectNodeContents(targetBody);
+      range.collapse(false);
+    }
+
+    range.deleteContents();
+    range.insertNode(anchor);
+
+    // Place a trailing space after the link and move caret outside the anchor
+    const spaceNode = document.createTextNode('\u00A0');
+    anchor.parentNode.insertBefore(spaceNode, anchor.nextSibling);
+    const afterRange = document.createRange();
+    afterRange.setStartAfter(spaceNode);
+    afterRange.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(afterRange);
+
+    this.handleInput();
+    return true;
+  }
+
+  removeLink(anchorEl) {
+    if (!anchorEl || !this.containerEl.contains(anchorEl)) return;
+    const textNode = document.createTextNode(anchorEl.textContent || '');
+    anchorEl.parentNode.replaceChild(textNode, anchorEl);
+    this.hideLinkPopover();
+    this.handleInput();
+  }
+
+  showLinkPopover(anchorEl, safeUrl) {
+    this.hideLinkPopover();
+    const pop = document.createElement('div');
+    pop.className = 'link-popover';
+
+    const urlPreview = document.createElement('a');
+    urlPreview.className = 'link-popover-url';
+    urlPreview.href = safeUrl;
+    urlPreview.target = '_blank';
+    urlPreview.rel = 'noopener noreferrer';
+    urlPreview.textContent = safeUrl;
+    urlPreview.title = safeUrl;
+
+    const openBtn = document.createElement('button');
+    openBtn.type = 'button';
+    openBtn.className = 'link-popover-btn';
+    openBtn.textContent = 'Open ↗';
+    openBtn.addEventListener('click', () => {
+      window.open(safeUrl, '_blank', 'noopener,noreferrer');
+      this.hideLinkPopover();
+    });
+
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'link-popover-btn';
+    editBtn.textContent = 'Edit';
+    editBtn.addEventListener('click', () => {
+      this.requestLinkDialog(anchorEl);
+    });
+
+    const unlinkBtn = document.createElement('button');
+    unlinkBtn.type = 'button';
+    unlinkBtn.className = 'link-popover-btn';
+    unlinkBtn.textContent = 'Unlink';
+    unlinkBtn.addEventListener('click', () => {
+      this.removeLink(anchorEl);
+    });
+
+    pop.appendChild(urlPreview);
+    pop.appendChild(openBtn);
+    pop.appendChild(editBtn);
+    pop.appendChild(unlinkBtn);
+    document.body.appendChild(pop);
+
+    const rect = anchorEl.getBoundingClientRect();
+    const popRect = pop.getBoundingClientRect();
+    const left = Math.max(12, Math.min(rect.left, window.innerWidth - popRect.width - 12));
+    const top = Math.min(rect.bottom + 6, window.innerHeight - popRect.height - 12);
+    pop.style.left = `${left}px`;
+    pop.style.top = `${top}px`;
+
+    this.linkPopoverEl = pop;
+  }
+
+  hideLinkPopover() {
+    if (this.linkPopoverEl) {
+      this.linkPopoverEl.remove();
+      this.linkPopoverEl = null;
+    }
+  }
+
+  tryAutoConvertLinkBeforeCaret() {
+    const sel = window.getSelection();
+    if (!sel || !sel.isCollapsed || sel.rangeCount === 0) return false;
+    const range = sel.getRangeAt(0);
+    const node = range.startContainer;
+    if (!node || node.nodeType !== Node.TEXT_NODE) return false;
+    if (!this.containerEl.contains(node)) return false;
+    if (node.parentElement && node.parentElement.closest('a, code')) return false;
+
+    const offset = range.startOffset;
+    const before = node.textContent.slice(0, offset);
+    const after = node.textContent.slice(offset);
+
+    let matchStart = -1;
+    let linkUrl = null;
+    let linkLabel = null;
+    let trailingPunct = '';
+
+    // 1. Check standard Markdown link syntax [label](url)
+    const mdMatch = before.match(/\[([^\]]+)\]\(([^)\s]+)\)$/);
+    if (mdMatch) {
+      const safe = sanitizeUrl(mdMatch[2]);
+      if (safe) {
+        matchStart = before.length - mdMatch[0].length;
+        linkLabel = mdMatch[1];
+        linkUrl = safe;
+      }
+    }
+
+    // 2. Otherwise check bare https:// or http:// URL
+    if (matchStart === -1) {
+      const urlMatch = before.match(/(?:^|[\s(])(https?:\/\/[^\s<>"]+)$/i);
+      if (urlMatch) {
+        const raw = urlMatch[1];
+        const { url, trailing } = trimTrailingUrlPunctuation(raw);
+        const safe = sanitizeUrl(url);
+        if (safe) {
+          matchStart = before.length - raw.length;
+          linkLabel = safe;
+          linkUrl = safe;
+          trailingPunct = trailing;
+        }
+      }
+    }
+
+    if (matchStart === -1 || !linkUrl) return false;
+
+    const prefixText = before.slice(0, matchStart);
+    const anchor = document.createElement('a');
+    anchor.setAttribute('href', linkUrl);
+    anchor.setAttribute('target', '_blank');
+    anchor.setAttribute('rel', 'noopener noreferrer');
+    anchor.setAttribute('title', 'Click for options or Ctrl+Click to open');
+    anchor.textContent = linkLabel;
+
+    const parent = node.parentNode;
+    if (prefixText) {
+      parent.insertBefore(document.createTextNode(prefixText), node);
+    }
+    parent.insertBefore(anchor, node);
+    const suffixNode = document.createTextNode(trailingPunct + after);
+    parent.insertBefore(suffixNode, node);
+    parent.removeChild(node);
+
+    const nextRange = document.createRange();
+    nextRange.setStart(suffixNode, trailingPunct.length);
+    nextRange.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(nextRange);
+
+    return true;
+  }
+
+  handlePaste(e) {
+    const text = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
+    if (!text) return;
+
+    const trimmed = text.trim();
+    const isSingleBareUrl = /^https?:\/\/[^\s<>"]+$/i.test(trimmed);
+    const isSingleMdLink = /^\[([^\]]+)\]\(([^)\s]+)\)$/.test(trimmed);
+
+    if (isSingleBareUrl || isSingleMdLink) {
+      const sel = window.getSelection();
+      if (!sel || sel.rangeCount === 0) return;
+      const range = sel.getRangeAt(0);
+      if (!this.containerEl.contains(range.commonAncestorContainer)) return;
+
+      e.preventDefault();
+      if (isSingleMdLink) {
+        const m = trimmed.match(/^\[([^\]]+)\]\(([^)\s]+)\)$/);
+        const safe = sanitizeUrl(m[2]);
+        if (safe) {
+          this.insertOrUpdateLink({ url: safe, label: m[1], savedRange: range.cloneRange() });
+          return;
+        }
+      } else {
+        const selectedLabel = range.toString().trim();
+        this.insertOrUpdateLink({
+          url: trimmed,
+          label: selectedLabel || trimmed,
+          savedRange: range.cloneRange()
+        });
+        return;
+      }
+    }
+  }
+
   executeCommand(cmd, value = null) {
-    this.containerEl.focus();
+    if (cmd === 'link') {
+      this.requestLinkDialog();
+      return;
+    }
+
+    if (!this.isContinuous) {
+      this.containerEl.focus();
+    }
 
     if (cmd === 'heading') {
       document.execCommand('formatBlock', false, `<h${value}>`);
@@ -325,8 +742,22 @@ export class EditorInstance {
     const isMac = navigator.platform.toUpperCase().indexOf('MAC') >= 0;
     const modifier = isMac ? e.metaKey : e.ctrlKey;
 
+    if (e.key === 'Escape') {
+      this.hideLinkPopover();
+      return;
+    }
+
+    if (!modifier && !e.altKey && (e.key === ' ' || e.key === 'Enter')) {
+      if (this.tryAutoConvertLinkBeforeCaret()) {
+        this.handleInput();
+      }
+    }
+
     if (modifier && !e.shiftKey && !e.altKey) {
-      if (e.key === 'b' || e.key === 'B') {
+      if (e.key === 'k' || e.key === 'K') {
+        e.preventDefault();
+        this.requestLinkDialog();
+      } else if (e.key === 'b' || e.key === 'B') {
         e.preventDefault();
         this.executeCommand('bold');
       } else if (e.key === 'i' || e.key === 'I') {
@@ -375,13 +806,13 @@ export class EditorInstance {
   updateStats() {
     if (!this.onStatsChange) return;
 
-    if (this.isScrivenings) {
-      // Aggregate stats across all scrivenings cards
+    if (this.isContinuous) {
+      // Aggregate stats across all stacked sections
       let totalWords = 0;
       let totalChars = 0;
-      const cards = this.containerEl.querySelectorAll('.scrivenings-section');
+      const cards = this.containerEl.querySelectorAll('.continuous-section');
       cards.forEach(card => {
-        const body = card.querySelector('.scrivenings-body');
+        const body = card.querySelector('.continuous-body');
         if (body) {
           const stats = calculateStats(body.innerText);
           totalWords += stats.words;
@@ -419,13 +850,13 @@ export class EditorInstance {
       this.saveTimeout = null;
     }
 
-    if (this.isScrivenings) {
+    if (this.isContinuous) {
       // Save each modified section
-      const sections = this.containerEl.querySelectorAll('.scrivenings-section');
+      const sections = this.containerEl.querySelectorAll('.continuous-section');
       const updates = [];
       sections.forEach(sec => {
         const docId = sec.getAttribute('data-id');
-        const body = sec.querySelector('.scrivenings-body');
+        const body = sec.querySelector('.continuous-body');
         if (docId && body) {
           const md = htmlToMarkdown(body);
           updates.push({ id: docId, content: md });
@@ -433,14 +864,14 @@ export class EditorInstance {
       });
 
       if (this.onSave) {
-        this.onSave({ isScrivenings: true, updates });
+        this.onSave({ isContinuous: true, updates });
       }
       this.setSaveStatus('All changes saved');
     } else if (this.activeItem) {
       const md = htmlToMarkdown(this.containerEl);
       this.activeItem.content = md;
       if (this.onSave) {
-        this.onSave({ isScrivenings: false, item: this.activeItem });
+        this.onSave({ isContinuous: false, item: this.activeItem });
       }
       this.setSaveStatus('All changes saved');
     }
@@ -448,12 +879,13 @@ export class EditorInstance {
 
   // Load a single document
   loadDocument(item) {
-    this.isScrivenings = false;
-    this.scriveningsDocs = [];
+    this.hideLinkPopover();
+    this.isContinuous = false;
+    this.continuousDocs = [];
     this.activeItem = item;
 
     if (!item) {
-      this.containerEl.innerHTML = '<div class="editor-empty-state"><p>No document selected. Choose a page from the Binder on the left to begin writing.</p></div>';
+      this.containerEl.innerHTML = '<div class="editor-empty-state"><p>No document selected. Choose a page from the Navigator on the left to begin writing.</p></div>';
       this.containerEl.removeAttribute('contenteditable');
       if (this.onStatsChange) this.onStatsChange({ words: 0, characters: 0, readingTimeMinutes: 0 });
       return;
@@ -465,20 +897,21 @@ export class EditorInstance {
     this.setSaveStatus('Saved');
   }
 
-  // Load continuous scroll / Scrivenings mode
-  loadScrivenings(folder, descendantDocs) {
-    this.isScrivenings = true;
-    this.scriveningsDocs = descendantDocs;
+  // Load Continuous View (stacked pages) mode
+  loadContinuousView(folder, descendantDocs) {
+    this.hideLinkPopover();
+    this.isContinuous = true;
+    this.continuousDocs = descendantDocs;
     this.activeItem = folder;
 
     if (!descendantDocs || descendantDocs.length === 0) {
       this.containerEl.removeAttribute('contenteditable');
       this.containerEl.innerHTML = `
-        <div class="scrivenings-container">
-          <div class="scrivenings-folder-header">
+        <div class="continuous-container">
+          <div class="continuous-folder-header">
             <span class="folder-icon">📁</span>
             <h2>${escapeHtml(folder.title)}</h2>
-            <p class="scrivenings-sub">This folder contains no written scenes yet. Click <strong>+ Page</strong> to add your first scene.</p>
+            <p class="continuous-sub">This folder contains no written pages yet. Click <strong>+ Page</strong> to add your first page.</p>
           </div>
         </div>
       `;
@@ -489,23 +922,23 @@ export class EditorInstance {
     this.containerEl.removeAttribute('contenteditable'); // Parent container shouldn't be editable directly
 
     let html = `
-      <div class="scrivenings-container">
-        <div class="scrivenings-folder-header">
-          <div class="scrivenings-badge">Scrivenings Mode</div>
+      <div class="continuous-container">
+        <div class="continuous-folder-header">
+          <div class="continuous-badge">Continuous View</div>
           <h2>${escapeHtml(folder.title)}</h2>
-          <div class="scrivenings-meta">${descendantDocs.length} ${descendantDocs.length === 1 ? 'scene' : 'scenes'} stacked continuously</div>
+          <div class="continuous-meta">${descendantDocs.length} ${descendantDocs.length === 1 ? 'page' : 'pages'} stacked continuously</div>
         </div>
     `;
 
     descendantDocs.forEach((doc, idx) => {
       const stats = calculateStats(doc.content || '');
       html += `
-        <div class="scrivenings-section" data-id="${doc.id}">
-          <div class="scrivenings-scene-divider">
+        <div class="continuous-section" data-id="${doc.id}">
+          <div class="continuous-scene-divider">
             <span class="scene-divider-label">${idx + 1}. ${escapeHtml(doc.title)}</span>
             <span class="scene-divider-words">${stats.words} words</span>
           </div>
-          <div class="scrivenings-body" contenteditable="true" data-doc-id="${doc.id}">
+          <div class="continuous-body" contenteditable="true" data-doc-id="${doc.id}">
             ${markdownToHtml(doc.content || '')}
           </div>
         </div>
@@ -515,13 +948,13 @@ export class EditorInstance {
     html += `</div>`;
     this.containerEl.innerHTML = html;
 
-    // Attach input listeners to each scrivenings-body
-    const bodies = this.containerEl.querySelectorAll('.scrivenings-body');
+    // Attach input listeners to each continuous-body
+    const bodies = this.containerEl.querySelectorAll('.continuous-body');
     bodies.forEach(body => {
       body.addEventListener('input', () => {
         this.handleInput();
         // Update individual section word count badge
-        const parentSec = body.closest('.scrivenings-section');
+        const parentSec = body.closest('.continuous-section');
         if (parentSec) {
           const badge = parentSec.querySelector('.scene-divider-words');
           if (badge) {
@@ -529,7 +962,6 @@ export class EditorInstance {
           }
         }
       });
-      body.addEventListener('keydown', (e) => this.handleKeyDown(e));
     });
 
     this.updateStats();

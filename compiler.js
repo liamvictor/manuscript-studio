@@ -105,6 +105,7 @@ function compilePlainText(title, author, totalWords, items, options) {
         // Strip markdown formatting symbols
         const clean = item.content
           .replace(/#{1,6}\s+/g, '')
+          .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '$1 ($2)')
           .replace(/\*\*(.*?)\*\*/g, '$1')
           .replace(/\*(.*?)\*/g, '$1')
           .replace(/~~(.*?)~~/g, '$1')
@@ -263,6 +264,11 @@ function compileHtml(title, author, totalWords, items, options, forPdf = false) 
       margin: 1.5em 2em;
       font-style: italic;
       color: #333;
+    }
+
+    a {
+      color: #2c5e8a;
+      text-decoration: underline;
     }
 
     @media print {

@@ -1,7 +1,7 @@
 {
-  "name": "Scrivener Manuscript Studio",
+  "name": "Manuscript Studio",
   "short_name": "Manuscript",
-  "description": "Fast, local-first Scrivener-style personal writing application with Git sync, drag-and-drop binder, and split-screen.",
+  "description": "Fast, local-first personal writing studio with Git folder sync, drag-and-drop navigator, and split-screen.",
   "start_url": "./index.html",
   "display": "standalone",
   "background_color": "#1e2124",

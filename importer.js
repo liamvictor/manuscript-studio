@@ -362,12 +362,20 @@ export async function importProjectFromJson(jsonString) {
     idMap.set(item.id, newId);
   }
 
+  const normaliseRootType = (root) => {
+    if (root === 'research') return 'reference';
+    if (root === 'trash') return 'rubbish';
+    return root || 'manuscript';
+  };
+
   for (const item of data.items) {
     await saveItem({
       ...item,
       id: idMap.get(item.id),
       project_id: newProjectId,
       parent_id: idMap.get(item.parent_id) || null,
+      root_type: normaliseRootType(item.root_type),
+      previous_root: item.previous_root ? normaliseRootType(item.previous_root) : undefined,
       updated_at: Date.now()
     });
   }
