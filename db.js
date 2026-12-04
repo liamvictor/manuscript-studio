@@ -4,7 +4,7 @@
  */
 
 const DB_NAME = 'manuscript-studio-db';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 let dbInstance = null;
 
@@ -40,6 +40,14 @@ export async function openDB() {
       // Store 4: Direct GitHub Sync configurations (per project, never exported in backups)
       if (!db.objectStoreNames.contains('github_sync')) {
         db.createObjectStore('github_sync', { keyPath: 'project_id' });
+      }
+
+      // Store 5: Local Page Snapshots & Pre-Pull Safety Backups
+      if (!db.objectStoreNames.contains('snapshots')) {
+        const snapStore = db.createObjectStore('snapshots', { keyPath: 'id' });
+        snapStore.createIndex('project_id', 'project_id', { unique: false });
+        snapStore.createIndex('item_id', 'item_id', { unique: false });
+        snapStore.createIndex('project_item', ['project_id', 'item_id'], { unique: false });
       }
     };
 
@@ -126,7 +134,7 @@ export async function updateProject(project) {
 export async function deleteProject(id) {
   const db = await openDB();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(['projects', 'items', 'file_handles', 'github_sync'], 'readwrite');
+    const tx = db.transaction(['projects', 'items', 'file_handles', 'github_sync', 'snapshots'], 'readwrite');
     tx.objectStore('projects').delete(id);
     tx.objectStore('file_handles').delete(id);
     tx.objectStore('github_sync').delete(id);
@@ -140,6 +148,17 @@ export async function deleteProject(id) {
         itemStore.delete(key);
       }
     };
+
+    // Delete all snapshots belonging to this project
+    const snapStore = tx.objectStore('snapshots');
+    const snapIdx = snapStore.index('project_id');
+    const snapReq = snapIdx.getAllKeys(id);
+    snapReq.onsuccess = () => {
+      for (const key of snapReq.result) {
+        snapStore.delete(key);
+      }
+    };
+
     tx.oncomplete = () => resolve(true);
     tx.onerror = () => reject(tx.error);
   });
@@ -578,6 +597,87 @@ export async function removeGitHubConfig(projectId) {
 // -------------------------------------------------------------
 // Initial Project Seed Generator
 // -------------------------------------------------------------
+
+// -------------------------------------------------------------
+// Local Page Snapshots API
+// -------------------------------------------------------------
+
+export async function createSnapshot({
+  projectId,
+  itemId,
+  title = 'Untitled',
+  rootType = 'manuscript',
+  pathLabel = '',
+  content = '',
+  synopsis = '',
+  status = 'Draft',
+  note = ''
+}) {
+  const db = await openDB();
+  const snap = {
+    id: `snap_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+    project_id: projectId,
+    item_id: itemId,
+    title,
+    root_type: rootType,
+    path_label: pathLabel,
+    content,
+    synopsis,
+    status,
+    note: String(note || '').trim(),
+    created_at: Date.now()
+  };
+
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('snapshots', 'readwrite');
+    const store = tx.objectStore('snapshots');
+    const req = store.put(snap);
+    req.onsuccess = () => resolve(snap);
+    req.onerror = () => reject(tx.error);
+  });
+}
+
+export async function getSnapshotsByItem(itemId) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('snapshots', 'readonly');
+    const store = tx.objectStore('snapshots');
+    const idx = store.index('item_id');
+    const req = idx.getAll(itemId);
+    req.onsuccess = () => {
+      const list = req.result || [];
+      list.sort((a, b) => b.created_at - a.created_at);
+      resolve(list);
+    };
+    req.onerror = () => reject(tx.error);
+  });
+}
+
+export async function getSnapshotsByProject(projectId) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('snapshots', 'readonly');
+    const store = tx.objectStore('snapshots');
+    const idx = store.index('project_id');
+    const req = idx.getAll(projectId);
+    req.onsuccess = () => {
+      const list = req.result || [];
+      list.sort((a, b) => b.created_at - a.created_at);
+      resolve(list);
+    };
+    req.onerror = () => reject(tx.error);
+  });
+}
+
+export async function deleteSnapshot(id) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('snapshots', 'readwrite');
+    tx.objectStore('snapshots').delete(id);
+    tx.oncomplete = () => resolve(true);
+    tx.onerror = () => reject(tx.error);
+  });
+}
 
 export async function seedInitialProjectIfEmpty() {
   const projects = await getAllProjects();

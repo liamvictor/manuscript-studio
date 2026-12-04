@@ -541,10 +541,10 @@ export async function pushProjectToGitHub(
 }
 
 /**
- * Pull latest Manuscript & Reference files from GitHub into the active project
- * (preserves local Rubbish items).
+ * Fetch remote GitHub branch trees & manifest WITHOUT modifying local IndexedDB.
+ * Used both for Pre-Pull Sync Diff Preview and as the download phase of pullProjectFromGitHub.
  */
-export async function pullProjectFromGitHub(
+export async function previewPullFromGitHub(
   project,
   configOverride = null,
   { onProgress = null, fetchImpl = fetch } = {}
@@ -651,6 +651,37 @@ export async function pullProjectFromGitHub(
 
   const trees = buildTreesFromRemoteFiles(remoteEntries, manifest);
 
+  return {
+    success: true,
+    config,
+    owner,
+    repo,
+    branch,
+    basePath,
+    commitSha: remoteHeadSha,
+    commitMessage: commitRes.data.message || '',
+    manifest,
+    trees,
+    fileCount: remoteEntries.length
+  };
+}
+
+/**
+ * Pull latest Manuscript & Reference files from GitHub into the active project
+ * (preserves local Rubbish items).
+ */
+export async function pullProjectFromGitHub(
+  project,
+  configOverride = null,
+  { onProgress = null, fetchImpl = fetch } = {}
+) {
+  const fetched = await previewPullFromGitHub(project, configOverride, { onProgress, fetchImpl });
+  if (!fetched.success) {
+    return fetched;
+  }
+
+  const { config, owner, repo, branch, basePath, commitSha: remoteHeadSha, manifest, trees, fileCount } = fetched;
+
   // Replace existing Manuscript and Reference items (keep Rubbish untouched)
   const existingItems = await getItemsByProject(project.id);
   const rootItemsToRemove = existingItems.filter(
@@ -718,7 +749,7 @@ export async function pullProjectFromGitHub(
   return {
     success: true,
     commitSha: remoteHeadSha,
-    fileCount: remoteEntries.length,
-    message: `Pulled ${remoteEntries.length} files from ${owner}/${repo} (${branch} @ ${remoteHeadSha.slice(0, 7)}).`
+    fileCount,
+    message: `Pulled ${fileCount} files from ${owner}/${repo} (${branch} @ ${remoteHeadSha.slice(0, 7)}).`
   };
 }

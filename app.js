@@ -28,14 +28,16 @@ import {
   removeDirectoryHandle,
   saveGitHubConfig,
   getGitHubConfig,
-  removeGitHubConfig
+  removeGitHubConfig,
+  createSnapshot,
+  getSnapshotsByItem,
+  getSnapshotsByProject,
+  deleteSnapshot
 } from './db.js';
 
 import {
   EditorInstance,
-  calculateWordCount,
-  renderDocMarkdown,
-  splitMarkdownIntoGuideSections
+  calculateWordCount
 } from './editor.js';
 
 import {
@@ -46,7 +48,8 @@ import {
   assessDirectoryForProject,
   findLinkedOtherProject,
   pushProjectToDisk,
-  pullProjectFromDisk
+  pullProjectFromDisk,
+  readTreesFromDirectory
 } from './fs-sync.js';
 
 import {
@@ -54,7 +57,8 @@ import {
   normaliseBasePath,
   testGitHubConnection,
   pushProjectToGitHub,
-  pullProjectFromGitHub
+  pullProjectFromGitHub,
+  previewPullFromGitHub
 } from './github-sync.js';
 
 import {
@@ -86,8 +90,22 @@ import {
   calculateGoalProgress
 } from './inspector.js';
 
+import {
+  computeLineDiff,
+  renderDiffHtml,
+  computeTreeSyncDiff
+} from './diff-snapshots.js';
+
+import {
+  getStoredTypography,
+  applyTypographyToDocument,
+  openTypographyModal as openTypographyModalUI
+} from './typography.js';
+
+import { createGuidesController } from './guides.js';
+
 // Application Version (displayed in the top navigation bar)
-export const APP_VERSION = '1.5.0';
+export const APP_VERSION = '1.6.0';
 
 // Application State
 const state = {
@@ -111,74 +129,10 @@ const state = {
   typography: null
 };
 
-// Typography Configuration & Mappings
-const FONT_MAP = {
-  ui: {
-    serif: 'Georgia, "Times New Roman", Garamond, serif',
-    system: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif',
-    inter: '"Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
-    humanist: '"Segoe UI", "Calibri", "Candara", sans-serif',
-    mono: '"SF Mono", Consolas, "Liberation Mono", Menlo, monospace'
-  },
-  editor: {
-    serif: 'Georgia, "Times New Roman", Garamond, serif',
-    sans: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif',
-    mono: '"SF Mono", Consolas, Monaco, "Courier New", monospace',
-    dyslexic: '"Atkinson Hyperlegible", "Trebuchet MS", "Segoe UI", sans-serif'
-  }
-};
-
-const typographyDefaults = {
-  uiFont: 'system',
-  uiFontSize: 15,
-  editorFont: 'mono',
-  editorFontSize: 18,
-  editorLineHeight: 1.8
-};
-
-function getStoredTypography() {
-  try {
-    const raw = localStorage.getItem('manuscript_typography_v4');
-    if (raw) return { ...typographyDefaults, ...JSON.parse(raw) };
-
-    const legacy =
-      localStorage.getItem('manuscript_typography_v3') ||
-      localStorage.getItem('manuscript_typography_v2') ||
-      localStorage.getItem('manuscript_typography');
-    if (legacy) {
-      const parsed = JSON.parse(legacy);
-      const migrated = {
-        ...typographyDefaults,
-        ...parsed,
-        uiFont: parsed.uiFont || 'system',
-        uiFontSize: parsed.uiFontSize || 15,
-        editorFont: 'mono', // Default editor pane font is fixed-width Typewriter
-        editorFontSize: parsed.editorFontSize || 18
-      };
-      localStorage.setItem('manuscript_typography_v4', JSON.stringify(migrated));
-      return migrated;
-    }
-  } catch (e) {
-    console.warn('Failed to parse typography settings', e);
-  }
-  return { ...typographyDefaults };
-}
-
 state.typography = getStoredTypography();
 
 export function applyTypography(settings = {}) {
-  state.typography = { ...state.typography, ...settings };
-  localStorage.setItem('manuscript_typography_v4', JSON.stringify(state.typography));
-
-  const root = document.documentElement;
-  const uiFontVal = FONT_MAP.ui[state.typography.uiFont] || FONT_MAP.ui.system;
-  const editorFontVal = FONT_MAP.editor[state.typography.editorFont] || FONT_MAP.editor.mono;
-
-  root.style.setProperty('--font-ui', uiFontVal);
-  root.style.setProperty('--font-size-ui', `${state.typography.uiFontSize}px`);
-  root.style.setProperty('--font-editor', editorFontVal);
-  root.style.setProperty('--font-size-editor', `${state.typography.editorFontSize}px`);
-  root.style.setProperty('--line-height-editor', state.typography.editorLineHeight);
+  applyTypographyToDocument(state, settings);
 }
 
 export function changeEditorFontSize(delta) {
@@ -187,11 +141,12 @@ export function changeEditorFontSize(delta) {
   applyTypography({ editorFontSize: next });
 }
 
-// Editor Instances
+// Editor & Workspace Controllers
 let primaryEditor = null;
 let secondaryEditor = null;
 let findReplaceCtrl = null;
 let inspectorCtrl = null;
+let guidesCtrl = null;
 
 function getActiveEditorInstance() {
   return state.activePaneTarget === 'secondary' && state.splitActive
@@ -314,9 +269,47 @@ function initWorkspaceControllers() {
         await updateProject(state.currentProject);
         updateGlobalManuscriptStats();
         triggerAutoGitSync(state.currentProject.id);
-      }
+      },
+      onTakeSnapshot: async (item, note) => {
+        await flushAllPendingSaves();
+        const fresh = await getItem(item.id);
+        if (!fresh) return;
+        await createSnapshot({
+          projectId: state.currentProject.id,
+          itemId: fresh.id,
+          title: fresh.title,
+          rootType: fresh.root_type,
+          pathLabel: buildPathLabelForItem(fresh),
+          content: fresh.content || '',
+          synopsis: fresh.synopsis || '',
+          status: fresh.status || 'Draft',
+          note: note || 'Manual snapshot'
+        });
+        await refreshSnapshotsForItem(fresh.id);
+      },
+      onCompareSnapshot: (snap) => openSnapshotCompareModal(snap),
+      onDeleteSnapshot: async (snap) => {
+        if (!confirm(`Delete snapshot "${snap.note || 'Snapshot'}"?`)) return;
+        await deleteSnapshot(snap.id);
+        if (inspectorCtrl?.activeItem) {
+          await refreshSnapshotsForItem(inspectorCtrl.activeItem.id);
+        }
+      },
+      onOpenProjectSnapshots: () => openProjectSnapshotsModal()
     });
   }
+
+  guidesCtrl = createGuidesController({
+    state,
+    getEditors: () => ({ primaryEditor, secondaryEditor }),
+    getInspectorCtrl: () => inspectorCtrl,
+    ensureSplitScreenVisible,
+    collectDescendantDocuments,
+    selectItem,
+    renderNavigatorTree,
+    isMobileViewport,
+    closeMobileDrawers
+  });
 }
 
 function applyProjectSettings(project) {
@@ -424,6 +417,7 @@ function syncInspectorToPane(pane) {
   const item = state.allItems.find(i => i.id === itemId);
   if (item) {
     inspectorCtrl.setActiveItem(item);
+    refreshSnapshotsForItem(item.id);
   }
 }
 
@@ -1080,6 +1074,7 @@ export async function selectItem(itemId, targetPane = 'primary') {
 
   if (inspectorCtrl && (targetPane === 'primary' || targetPane === state.activePaneTarget)) {
     inspectorCtrl.setActiveItem(item);
+    refreshSnapshotsForItem(item.id);
   }
 
   if (findReplaceCtrl && findReplaceCtrl.isOpen) {
@@ -2340,6 +2335,7 @@ async function openGitHubSyncModal() {
 
       <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px;">
         <button type="button" class="nav-btn" id="btn-gh-test">🔍 Test Connection</button>
+        <button type="button" class="nav-btn" id="btn-gh-preview-pull">🔎 Preview Pull Diff</button>
         <button type="button" class="nav-btn" id="btn-gh-pull">⬇️ Pull from GitHub</button>
         <button type="button" class="nav-btn primary" id="btn-gh-push">⬆️ Push to GitHub</button>
         <button type="button" class="nav-btn" id="btn-gh-docs">📖 Sync & Collaboration Guide</button>
@@ -2491,15 +2487,60 @@ async function openGitHubSyncModal() {
     }
   });
 
+  document.getElementById('btn-gh-preview-pull').addEventListener('click', async () => {
+    const cfg = readFormConfig();
+    if (!cfg) return;
+    await flushAllPendingSaves();
+    await saveGitHubConfig(state.currentProject.id, cfg);
+    setBanner('Comparing remote branch with local project…');
+    try {
+      const preview = await previewPullFromGitHub(state.currentProject, cfg, {
+        onProgress: (m) => setBanner(m)
+      });
+      if (!preview.success) {
+        setBanner(preview.message, 'error');
+        return;
+      }
+      const syncDiff = computeTreeSyncDiff(state.allItems, preview.trees);
+      openSyncDiffPreviewModal({
+        sourceLabel: `GitHub: ${cfg.owner}/${cfg.repo} (${cfg.branch} @ ${preview.commitSha.slice(0, 7)})`,
+        syncDiff,
+        onConfirmPull: async () => {
+          await createPrePullSafetySnapshots(syncDiff, `Pre-pull backup (GitHub ${cfg.branch})`);
+          const res = await pullProjectFromGitHub(state.currentProject, cfg);
+          if (res.success) {
+            closeModal();
+            await loadProject(state.currentProject.id);
+            alert(`${res.message}\n\nSafety snapshots of any overwritten pages were saved under Inspector → Snapshots → All Backups.`);
+          } else {
+            alert(`Pull failed: ${res.message}`);
+          }
+        }
+      });
+    } catch (err) {
+      setBanner(`Preview failed: ${err.message}`, 'error');
+    }
+  });
+
   document.getElementById('btn-gh-pull').addEventListener('click', async () => {
     const cfg = readFormConfig();
     if (!cfg) return;
-    if (!confirm(`Pull latest Manuscript and Reference files from ${cfg.owner}/${cfg.repo} (${cfg.branch})? Local Manuscript and Reference items in this project will be updated to match GitHub (Rubbish is preserved).`)) {
+    if (!confirm(`Pull latest Manuscript and Reference files from ${cfg.owner}/${cfg.repo} (${cfg.branch})? Local Manuscript and Reference items in this project will be updated to match GitHub (Rubbish is preserved, and modified local pages are backed up as snapshots first).`)) {
       return;
     }
+    await flushAllPendingSaves();
     await saveGitHubConfig(state.currentProject.id, cfg);
     setBanner('Pulling from GitHub…');
     try {
+      const preview = await previewPullFromGitHub(state.currentProject, cfg, {
+        onProgress: (m) => setBanner(m)
+      });
+      if (!preview.success) {
+        setBanner(preview.message, 'error');
+        return;
+      }
+      const syncDiff = computeTreeSyncDiff(state.allItems, preview.trees);
+      await createPrePullSafetySnapshots(syncDiff, `Pre-pull backup (GitHub ${cfg.branch})`);
       const res = await pullProjectFromGitHub(state.currentProject, cfg, {
         onProgress: (m) => setBanner(m)
       });
@@ -2945,13 +2986,53 @@ async function openFolderSyncModal() {
         }
       });
       buttons.push({
+        label: '🔎 Preview Pull Diff',
+        primary: false,
+        onClick: async () => {
+          await flushAllPendingSaves();
+          try {
+            const pulled = await readTreesFromDirectory(dirHandle);
+            const syncDiff = computeTreeSyncDiff(state.allItems, pulled);
+            openSyncDiffPreviewModal({
+              sourceLabel: `Local Folder: ${dirHandle.name}`,
+              syncDiff,
+              onConfirmPull: async () => {
+                if (syncDebounceTimer) {
+                  clearTimeout(syncDebounceTimer);
+                  syncDebounceTimer = null;
+                }
+                await createPrePullSafetySnapshots(syncDiff, `Pre-pull backup (Folder ${dirHandle.name})`);
+                const res = await pullProjectFromDisk(state.currentProject);
+                if (res.success) {
+                  closeModal();
+                  await loadProject(state.currentProject.id);
+                  alert(`Successfully reloaded ${res.fileCount} file${res.fileCount === 1 ? '' : 's'} from disk.\n\nSafety snapshots of any overwritten pages were saved under Inspector → Snapshots → All Backups.`);
+                } else {
+                  alert(`Pull error: ${res.reason}`);
+                }
+              }
+            });
+          } catch (err) {
+            alert(`Unable to inspect local folder: ${err.message}`);
+          }
+        }
+      });
+      buttons.push({
         label: 'Pull from Disk (Reload external Git changes)',
         primary: false,
         onClick: async () => {
-          if (confirm('Reload changes from disk? Local Manuscript and Reference items in this project will be updated to match disk (Rubbish is preserved).')) {
+          if (confirm('Reload changes from disk? Local Manuscript and Reference items in this project will be updated to match disk (Rubbish is preserved, and modified local pages are backed up as snapshots first).')) {
+            await flushAllPendingSaves();
             if (syncDebounceTimer) {
               clearTimeout(syncDebounceTimer);
               syncDebounceTimer = null;
+            }
+            try {
+              const pulled = await readTreesFromDirectory(dirHandle);
+              const syncDiff = computeTreeSyncDiff(state.allItems, pulled);
+              await createPrePullSafetySnapshots(syncDiff, `Pre-pull backup (Folder ${dirHandle.name})`);
+            } catch {
+              // Proceed with pull even if pre-scan fails
             }
             const res = await pullProjectFromDisk(state.currentProject);
             if (res.success) {
@@ -3155,6 +3236,8 @@ function openCompileModal() {
         <div>
           <label>Export Format</label>
           <select id="compile-format" class="form-control">
+            <option value="docx">Microsoft Word (.docx)</option>
+            <option value="epub">E-Book (.epub)</option>
             <option value="pdf">Print / PDF (.pdf)</option>
             <option value="markdown">Markdown (.md)</option>
             <option value="html">Self-Contained HTML (.html)</option>
@@ -3223,7 +3306,15 @@ function openCompileModal() {
 
         const slug = state.currentProject.title.toLowerCase().replace(/[^a-z0-9]+/g, '-');
 
-        if (format === 'pdf') {
+        if (format === 'docx') {
+          downloadFile(
+            compiledOutput,
+            `${slug}-manuscript.docx`,
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+          );
+        } else if (format === 'epub') {
+          downloadFile(compiledOutput, `${slug}-manuscript.epub`, 'application/epub+zip');
+        } else if (format === 'pdf') {
           triggerPrintPdf(compiledOutput);
         } else if (format === 'markdown') {
           downloadFile(compiledOutput, `${slug}-manuscript.md`, 'text/markdown');
@@ -3329,263 +3420,324 @@ function openLinkModal({ editor, label = '', url = '', existingAnchor = null, sa
   });
 }
 
-// 6. Typography & Interface Appearance Modal
+// 6. Typography & Interface Appearance Modal (delegated to typography.js)
 function openTypographyModal() {
-  const t = state.typography || typographyDefaults;
-
-  const uiFonts = [
-    { key: 'system', name: 'System Sans (Default)', sample: 'Aa', font: FONT_MAP.ui.system },
-    { key: 'inter', name: 'Modern Clean', sample: 'Aa', font: FONT_MAP.ui.inter },
-    { key: 'serif', name: 'Book Serif', sample: 'Aa', font: FONT_MAP.ui.serif },
-    { key: 'humanist', name: 'Humanist', sample: 'Aa', font: FONT_MAP.ui.humanist },
-    { key: 'mono', name: 'Monospace', sample: 'Aa', font: FONT_MAP.ui.mono }
-  ];
-
-  const editorFonts = [
-    { key: 'mono', name: 'Typewriter (Default)', sample: 'Gg', font: FONT_MAP.editor.mono },
-    { key: 'serif', name: 'Book Serif', sample: 'Gg', font: FONT_MAP.editor.serif },
-    { key: 'sans', name: 'Modern Sans', sample: 'Gg', font: FONT_MAP.editor.sans },
-    { key: 'dyslexic', name: 'High Legibility', sample: 'Gg', font: FONT_MAP.editor.dyslexic }
-  ];
-
-  let uiFontChips = '<div class="font-choice-grid">';
-  uiFonts.forEach(f => {
-    const isActive = t.uiFont === f.key;
-    uiFontChips += `
-      <div class="font-choice-chip ${isActive ? 'active' : ''}" data-ui-font="${f.key}">
-        <span class="font-chip-sample" style="font-family: ${f.font};">${f.sample}</span>
-        <span class="font-chip-label">${f.name}</span>
-      </div>
-    `;
+  openTypographyModalUI({
+    state,
+    renderModal,
+    closeModal,
+    applyTypography,
+    updateProject,
+    applyProjectSettings,
+    triggerAutoGitSync
   });
-  uiFontChips += '</div>';
+}
 
-  let editorFontChips = '<div class="font-choice-grid">';
-  editorFonts.forEach(f => {
-    const isActive = t.editorFont === f.key;
-    editorFontChips += `
-      <div class="font-choice-chip ${isActive ? 'active' : ''}" data-editor-font="${f.key}">
-        <span class="font-chip-sample" style="font-family: ${f.font}; font-size: 1.4rem;">${f.sample}</span>
-        <span class="font-chip-label">${f.name}</span>
-      </div>
-    `;
-  });
-  editorFontChips += '</div>';
+// 7. Snapshots & Pre-Pull Sync Diff Preview Modals
+function buildPathLabelForItem(item) {
+  if (!item) return '';
+  const itemMap = new Map(state.allItems.map(i => [i.id, i]));
+  const parts = [];
+  let cursor = item.parent_id ? itemMap.get(item.parent_id) : null;
+  let guard = 0;
+  while (cursor && guard < 20) {
+    parts.unshift(cursor.title);
+    cursor = cursor.parent_id ? itemMap.get(cursor.parent_id) : null;
+    guard++;
+  }
+  const rootLabel = item.root_type === 'reference' ? 'Reference' : 'Manuscript';
+  return [rootLabel, ...parts, item.title].join(' / ');
+}
+
+async function refreshSnapshotsForItem(itemId) {
+  if (!inspectorCtrl) return;
+  if (!itemId) {
+    inspectorCtrl.setSnapshots([]);
+    return;
+  }
+  const snaps = await getSnapshotsByItem(itemId);
+  inspectorCtrl.setSnapshots(snaps);
+}
+
+async function createPrePullSafetySnapshots(syncDiff, noteLabel = 'Pre-pull backup') {
+  if (!state.currentProject || !syncDiff || !syncDiff.hasChanges) return 0;
+  let count = 0;
+  const targets = [
+    ...(syncDiff.modified || []).map(m => m.local),
+    ...(syncDiff.removed || []).map(r => r.local)
+  ];
+  for (const loc of targets) {
+    if (!loc || !loc.content) continue;
+    await createSnapshot({
+      projectId: state.currentProject.id,
+      itemId: loc.id,
+      title: loc.title,
+      rootType: loc.rootType,
+      pathLabel: loc.pathLabel,
+      content: loc.content,
+      synopsis: loc.synopsis || '',
+      status: loc.status || 'Draft',
+      note: noteLabel
+    });
+    count++;
+  }
+  return count;
+}
+
+async function openSnapshotCompareModal(snapshot) {
+  if (!snapshot) return;
+  await flushAllPendingSaves();
+
+  // Match either exact item ID or fallback by title if item IDs changed after a pull
+  const currentItem =
+    (await getItem(snapshot.item_id)) ||
+    state.allItems.find(
+      i => i.type === 'document' && i.root_type === snapshot.root_type && i.title === snapshot.title
+    ) ||
+    null;
+
+  const snapContent = snapshot.content || '';
+  const currentContent = currentItem ? (currentItem.content || '') : '';
+  const diff = computeLineDiff(snapContent, currentContent);
+  const when = new Date(snapshot.created_at).toLocaleString('en-GB');
 
   const bodyHtml = `
-    <div>
-      <!-- Interface Typography -->
-      <div class="form-group">
-        <label>Interface (UI) Font</label>
-        <p class="form-help" style="margin-bottom: 6px;">Controls menus, navigator sidebar, toolbars, and buttons.</p>
-        ${uiFontChips}
-      </div>
-
-      <div class="form-group">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
-          <label style="margin: 0;">Interface Font Size / Scale</label>
-          <span class="slider-val-badge" id="val-ui-size">${t.uiFontSize} px</span>
+    <div style="font-size: 0.88rem;">
+      <div style="display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-bottom: 10px;">
+        <div>
+          <strong>${escapeSyncHtml(snapshot.title)}</strong>
+          <span style="color: var(--text-muted);"> · ${escapeSyncHtml(snapshot.note || 'Snapshot')} (${escapeSyncHtml(when)})</span>
         </div>
-        <div class="slider-row">
-          <button class="icon-btn" id="btn-ui-dec" style="font-weight: 700;">A−</button>
-          <input type="range" id="slider-ui-size" min="11" max="20" step="1" value="${t.uiFontSize}" />
-          <button class="icon-btn" id="btn-ui-inc" style="font-weight: 700;">A+</button>
+        <div style="display: flex; gap: 6px;">
+          <span class="status-badge sync-badge-add">+${diff.addedLines} lines since snapshot</span>
+          <span class="status-badge sync-badge-del">−${diff.removedLines} lines since snapshot</span>
         </div>
       </div>
+      <p style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 10px;">
+        Showing changes from this snapshot (red <code>−</code>) to ${currentItem ? 'your current live page' : 'a deleted/recreated page'} (green <code>+</code>). Restoring automatically takes a safety snapshot of your current page first.
+      </p>
+      ${renderDiffHtml(diff, { contextLines: 3 })}
+    </div>
+  `;
 
-      <hr style="border: 0; border-top: 1px solid var(--border-color); margin: 20px 0;">
+  const buttons = [
+    { label: 'Close', primary: false, onClick: closeModal }
+  ];
 
-      <!-- Manuscript Writing Typography -->
-      <div class="form-group">
-        <label>Manuscript Writing Font</label>
-        <p class="form-help" style="margin-bottom: 6px;">Controls editor and Continuous View canvases.</p>
-        ${editorFontChips}
+  if (currentItem) {
+    buttons.unshift({
+      label: '↩ Restore This Snapshot',
+      primary: true,
+      onClick: async () => {
+        if (!confirm(`Restore "${currentItem.title}" to snapshot "${snapshot.note || 'Snapshot'}"? A safety snapshot of the current version will be saved first.`)) {
+          return;
+        }
+        await createSnapshot({
+          projectId: state.currentProject.id,
+          itemId: currentItem.id,
+          title: currentItem.title,
+          rootType: currentItem.root_type,
+          pathLabel: buildPathLabelForItem(currentItem),
+          content: currentItem.content || '',
+          synopsis: currentItem.synopsis || '',
+          status: currentItem.status || 'Draft',
+          note: 'Auto-backup before restore'
+        });
+
+        currentItem.content = snapContent;
+        if (snapshot.synopsis !== undefined) currentItem.synopsis = snapshot.synopsis;
+        if (snapshot.status) currentItem.status = snapshot.status;
+        await saveItem(currentItem);
+        await refreshNavigatorItems();
+        updateGlobalManuscriptStats();
+        closeModal();
+        await selectItem(currentItem.id, state.activePaneTarget);
+        triggerAutoGitSync();
+      }
+    });
+  } else {
+    buttons.unshift({
+      label: '+ Restore as New Page',
+      primary: true,
+      onClick: async () => {
+        const created = await createItem({
+          projectId: state.currentProject.id,
+          parentId: null,
+          rootType: snapshot.root_type === 'reference' ? 'reference' : 'manuscript',
+          type: 'document',
+          title: `${snapshot.title} (Restored)`,
+          content: snapContent,
+          synopsis: snapshot.synopsis || ''
+        });
+        if (snapshot.status && snapshot.status !== 'Draft') {
+          created.status = snapshot.status;
+          await saveItem(created);
+        }
+        await refreshNavigatorItems();
+        updateGlobalManuscriptStats();
+        closeModal();
+        await selectItem(created.id, state.activePaneTarget);
+        triggerAutoGitSync();
+      }
+    });
+  }
+
+  renderModal(`Snapshot Diff — ${escapeSyncHtml(snapshot.title)}`, bodyHtml, buttons, { wide: true });
+}
+
+async function openProjectSnapshotsModal() {
+  if (!state.currentProject) return;
+  const snaps = await getSnapshotsByProject(state.currentProject.id);
+
+  let bodyHtml = '';
+  if (snaps.length === 0) {
+    bodyHtml = '<p style="color: var(--text-muted); font-size: 0.9rem;">No snapshots or pre-pull backups have been saved for this project yet. Use <strong>Inspector → Snapshots → 📸 Save</strong> to capture a checkpoint before major edits, or preview a GitHub/Folder pull.</p>';
+  } else {
+    bodyHtml = `
+      <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 12px;">
+        Showing ${snaps.length} saved ${snaps.length === 1 ? 'snapshot' : 'snapshots'} (newest first), including automatic pre-pull safety backups.
+      </p>
+      <div class="project-find-results" style="max-height: 400px;">
+        ${snaps.map(s => {
+          const words = calculateWordCount(s.content || '');
+          const when = new Date(s.created_at).toLocaleString('en-GB');
+          return `
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 12px; border-bottom: 1px solid var(--border-subtle);">
+              <div style="min-width: 0;">
+                <div style="font-weight: 600; font-size: 0.86rem;">${escapeSyncHtml(s.title)} <span class="pane-badge" style="margin-left: 6px;">${escapeSyncHtml(s.note || 'Snapshot')}</span></div>
+                <div style="font-size: 0.76rem; color: var(--text-muted);">${escapeSyncHtml(s.path_label || s.root_type)} · ${escapeSyncHtml(when)} · ${words.toLocaleString('en-GB')} words</div>
+              </div>
+              <div style="display: flex; gap: 6px; flex-shrink: 0;">
+                <button type="button" class="nav-btn" data-all-snap-compare="${escapeSyncHtml(s.id)}" style="padding: 4px 8px; font-size: 0.78rem;">Compare / Restore</button>
+                <button type="button" class="icon-btn" data-all-snap-delete="${escapeSyncHtml(s.id)}" title="Delete snapshot">✕</button>
+              </div>
+            </div>
+          `;
+        }).join('')}
       </div>
+    `;
+  }
 
-      <div class="form-group">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
-          <label style="margin: 0;">Manuscript Font Size</label>
-          <span class="slider-val-badge" id="val-editor-size">${t.editorFontSize} px</span>
-        </div>
-        <div class="slider-row">
-          <button class="icon-btn" id="btn-ed-dec" style="font-weight: 700;">A−</button>
-          <input type="range" id="slider-editor-size" min="13" max="30" step="1" value="${t.editorFontSize}" />
-          <button class="icon-btn" id="btn-ed-inc" style="font-weight: 700;">A+</button>
-        </div>
+  renderModal(`📸 Project Snapshots — ${escapeSyncHtml(state.currentProject.title)}`, bodyHtml, [
+    { label: 'Close', primary: false, onClick: closeModal }
+  ], { wide: true });
+
+  document.querySelectorAll('[data-all-snap-compare]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-all-snap-compare');
+      const snap = snaps.find(x => x.id === id);
+      if (snap) openSnapshotCompareModal(snap);
+    });
+  });
+
+  document.querySelectorAll('[data-all-snap-delete]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const id = btn.getAttribute('data-all-snap-delete');
+      if (!confirm('Delete this snapshot permanently?')) return;
+      await deleteSnapshot(id);
+      if (inspectorCtrl?.activeItem) {
+        await refreshSnapshotsForItem(inspectorCtrl.activeItem.id);
+      }
+      openProjectSnapshotsModal();
+    });
+  });
+}
+
+function openSyncDiffPreviewModal({ sourceLabel, syncDiff, onConfirmPull }) {
+  const addedCount = syncDiff.added.length;
+  const modCount = syncDiff.modified.length;
+  const delCount = syncDiff.removed.length;
+
+  let sectionsHtml = '';
+
+  if (!syncDiff.hasChanges) {
+    sectionsHtml = `
+      <div class="diff-empty-msg">
+        ✓ Your local Manuscript and Reference pages already match <strong>${escapeSyncHtml(sourceLabel)}</strong>. No content changes would be overwritten.
       </div>
+    `;
+  } else {
+    if (modCount > 0) {
+      sectionsHtml += syncDiff.modified.map((m, idx) => {
+        const deltaSign = m.wordDelta >= 0 ? '+' : '';
+        return `
+          <details class="sync-diff-card" ${idx < 3 ? 'open' : ''}>
+            <summary>
+              <span><strong>~ ${escapeSyncHtml(m.title)}</strong> <span class="project-find-path">(${escapeSyncHtml(m.pathLabel)})</span></span>
+              <span class="status-badge sync-badge-mod">${deltaSign}${m.wordDelta} words (+${m.diff.addedLines} / −${m.diff.removedLines})</span>
+            </summary>
+            <div class="sync-diff-card-body">
+              ${m.contentChanged ? renderDiffHtml(m.diff, { contextLines: 2 }) : '<div class="diff-empty-msg">Metadata updated (title, status, or synopsis).</div>'}
+            </div>
+          </details>
+        `;
+      }).join('');
+    }
 
-      <div class="form-group">
-        <label>Line Spacing</label>
-        <div style="display: flex; gap: 8px; margin-top: 6px;">
-          <button class="nav-btn ${t.editorLineHeight == 1.5 ? 'primary' : ''}" data-line-height="1.5">Compact (1.5)</button>
-          <button class="nav-btn ${t.editorLineHeight == 1.8 ? 'primary' : ''}" data-line-height="1.8">Standard (1.8)</button>
-          <button class="nav-btn ${t.editorLineHeight == 2.1 ? 'primary' : ''}" data-line-height="2.1">Relaxed (2.1)</button>
-        </div>
+    if (addedCount > 0) {
+      sectionsHtml += `
+        <details class="sync-diff-card" open>
+          <summary>
+            <span><strong>+ New Pages to Add (${addedCount})</strong></span>
+            <span class="status-badge sync-badge-add">Added</span>
+          </summary>
+          <div class="sync-diff-card-body">
+            <ul style="padding-left: 18px; font-size: 0.84rem; margin: 0;">
+              ${syncDiff.added.map(a => `<li><strong>${escapeSyncHtml(a.title)}</strong> <span class="project-find-path">(${escapeSyncHtml(a.pathLabel)} · ${a.words.toLocaleString('en-GB')} words)</span></li>`).join('')}
+            </ul>
+          </div>
+        </details>
+      `;
+    }
+
+    if (delCount > 0) {
+      sectionsHtml += `
+        <details class="sync-diff-card" open>
+          <summary>
+            <span><strong>− Local Pages Not Present Remotely (${delCount})</strong></span>
+            <span class="status-badge sync-badge-del">Removed on pull</span>
+          </summary>
+          <div class="sync-diff-card-body">
+            <p style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 6px;">These local pages will be automatically saved as safety snapshots before pulling:</p>
+            <ul style="padding-left: 18px; font-size: 0.84rem; margin: 0;">
+              ${syncDiff.removed.map(r => `<li><strong>${escapeSyncHtml(r.title)}</strong> <span class="project-find-path">(${escapeSyncHtml(r.pathLabel)} · ${r.words.toLocaleString('en-GB')} words)</span></li>`).join('')}
+            </ul>
+          </div>
+        </details>
+      `;
+    }
+  }
+
+  const bodyHtml = `
+    <div style="font-size: 0.88rem;">
+      <p style="margin-bottom: 10px; color: var(--text-muted);">
+        Comparing local project against <strong>${escapeSyncHtml(sourceLabel)}</strong>. Red (<code>−</code>) shows local lines that would change; green (<code>+</code>) shows incoming lines.
+      </p>
+      <div class="sync-diff-summary">
+        <span class="status-badge sync-badge-add">+${addedCount} Added</span>
+        <span class="status-badge sync-badge-mod">~${modCount} Modified</span>
+        <span class="status-badge sync-badge-del">−${delCount} Removed</span>
+        <span class="status-badge">${syncDiff.unchangedCount} Unchanged</span>
       </div>
-
-      <div class="form-group" style="display: flex; align-items: center; gap: 8px; margin-top: 14px;">
-        <input type="checkbox" id="chk-project-paragraph-indent" ${state.currentProject?.settings?.paragraph_indent ? 'checked' : ''} />
-        <label for="chk-project-paragraph-indent" style="margin: 0; cursor: pointer;">Indent first line of paragraphs (this project only)</label>
-      </div>
-
-      <!-- Live Interactive Preview -->
-      <div class="typography-preview-card">
-        <div class="typography-preview-title">Live Preview</div>
-        <div class="typography-preview-sample" id="modal-live-preview">
-          Lorem ipsum dolor sit amet, consectetur adipiscing elit. Adjust your manuscript font, text size, and line spacing here to preview comfortable long-form reading.
-        </div>
+      <div style="max-height: 420px; overflow-y: auto;">
+        ${sectionsHtml}
       </div>
     </div>
   `;
 
-  renderModal('Typography & Interface Appearance', bodyHtml, [
+  renderModal('🔎 Pre-Pull Sync Diff Preview', bodyHtml, [
+    { label: 'Cancel', primary: false, onClick: closeModal },
     {
-      label: 'Reset to Defaults',
-      primary: false,
-      onClick: () => {
-        applyTypography(typographyDefaults);
-        openTypographyModal(); // re-render modal with defaults
-      }
-    },
-    {
-      label: 'Done',
+      label: syncDiff.hasChanges ? '⬇️ Back Up Local Pages & Pull' : '⬇️ Pull Anyway',
       primary: true,
-      onClick: closeModal
+      onClick: async () => {
+        if (onConfirmPull) await onConfirmPull();
+      }
     }
-  ]);
-
-  const updatePreview = () => {
-    const preview = document.getElementById('modal-live-preview');
-    if (preview) {
-      preview.style.fontFamily = FONT_MAP.editor[state.typography.editorFont] || FONT_MAP.editor.mono;
-      preview.style.fontSize = `${state.typography.editorFontSize}px`;
-      preview.style.lineHeight = state.typography.editorLineHeight;
-      preview.style.textIndent = state.currentProject?.settings?.paragraph_indent ? '1.8em' : '0';
-    }
-  };
-
-  // UI Font Selection
-  document.querySelectorAll('[data-ui-font]').forEach(chip => {
-    chip.addEventListener('click', () => {
-      document.querySelectorAll('[data-ui-font]').forEach(c => c.classList.remove('active'));
-      chip.classList.add('active');
-      const fontKey = chip.getAttribute('data-ui-font');
-      applyTypography({ uiFont: fontKey });
-    });
-  });
-
-  // UI Font Size Slider & Steppers
-  const uiSlider = document.getElementById('slider-ui-size');
-  const uiBadge = document.getElementById('val-ui-size');
-  uiSlider.addEventListener('input', (e) => {
-    const val = parseInt(e.target.value, 10);
-    uiBadge.textContent = `${val} px`;
-    applyTypography({ uiFontSize: val });
-  });
-
-  document.getElementById('btn-ui-dec').addEventListener('click', () => {
-    const cur = state.typography.uiFontSize;
-    if (cur > 11) {
-      const next = cur - 1;
-      uiSlider.value = next;
-      uiBadge.textContent = `${next} px`;
-      applyTypography({ uiFontSize: next });
-    }
-  });
-
-  document.getElementById('btn-ui-inc').addEventListener('click', () => {
-    const cur = state.typography.uiFontSize;
-    if (cur < 20) {
-      const next = cur + 1;
-      uiSlider.value = next;
-      uiBadge.textContent = `${next} px`;
-      applyTypography({ uiFontSize: next });
-    }
-  });
-
-  // Editor Font Selection
-  document.querySelectorAll('[data-editor-font]').forEach(chip => {
-    chip.addEventListener('click', () => {
-      document.querySelectorAll('[data-editor-font]').forEach(c => c.classList.remove('active'));
-      chip.classList.add('active');
-      const fontKey = chip.getAttribute('data-editor-font');
-      applyTypography({ editorFont: fontKey });
-      updatePreview();
-    });
-  });
-
-  // Editor Font Size Slider & Steppers
-  const edSlider = document.getElementById('slider-editor-size');
-  const edBadge = document.getElementById('val-editor-size');
-  edSlider.addEventListener('input', (e) => {
-    const val = parseInt(e.target.value, 10);
-    edBadge.textContent = `${val} px`;
-    applyTypography({ editorFontSize: val });
-    updatePreview();
-  });
-
-  document.getElementById('btn-ed-dec').addEventListener('click', () => {
-    const cur = state.typography.editorFontSize;
-    if (cur > 13) {
-      const next = cur - 1;
-      edSlider.value = next;
-      edBadge.textContent = `${next} px`;
-      applyTypography({ editorFontSize: next });
-      updatePreview();
-    }
-  });
-
-  document.getElementById('btn-ed-inc').addEventListener('click', () => {
-    const cur = state.typography.editorFontSize;
-    if (cur < 30) {
-      const next = cur + 1;
-      edSlider.value = next;
-      edBadge.textContent = `${next} px`;
-      applyTypography({ editorFontSize: next });
-      updatePreview();
-    }
-  });
-
-  // Line Height Buttons
-  document.querySelectorAll('[data-line-height]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      document.querySelectorAll('[data-line-height]').forEach(b => b.classList.remove('primary'));
-      btn.classList.add('primary');
-      const lh = parseFloat(btn.getAttribute('data-line-height'));
-      applyTypography({ editorLineHeight: lh });
-      updatePreview();
-    });
-  });
-
-  // Per-Project Paragraph Indent Toggle
-  const indentChk = document.getElementById('chk-project-paragraph-indent');
-  if (indentChk && state.currentProject) {
-    indentChk.addEventListener('change', async () => {
-      const updated = await updateProject({
-        ...state.currentProject,
-        settings: {
-          ...(state.currentProject.settings || {}),
-          paragraph_indent: Boolean(indentChk.checked)
-        }
-      });
-      state.currentProject = updated;
-      applyProjectSettings(updated);
-      updatePreview();
-      triggerAutoGitSync();
-    });
-  }
-
-  updatePreview();
+  ], { wide: true });
 }
 
-// 6. Built-In Sectioned Studio Guides (Navigator Root — Read-Only, Never Synced)
-const STUDIO_GUIDES = [
-  { key: 'user-guide.md', icon: '📘', label: 'Complete User Guide', file: 'user-guide.md' },
-  { key: 'github-sync-guide.md', icon: '☁️', label: 'GitHub Sync Guide', file: 'github-sync-guide.md' },
-  { key: 'sync-architecture.md', icon: '🏗️', label: 'Sync Architecture', file: 'sync-architecture.md' }
-];
-let studioGuidesLoadPromise = null;
-
+// 8. Built-In Sectioned Studio Guides (delegated to guides.js)
 function ensureSplitScreenVisible() {
   if (state.splitActive) return;
   state.splitActive = true;
@@ -3597,388 +3749,13 @@ function ensureSplitScreenVisible() {
 }
 
 async function loadStudioGuides() {
-  if (state.guidesLoaded) return state.guides;
-  if (studioGuidesLoadPromise) return studioGuidesLoadPromise;
-
-  studioGuidesLoadPromise = (async () => {
-    const loaded = await Promise.all(
-      STUDIO_GUIDES.map(async (meta) => {
-        try {
-          const res = await fetch(`./${meta.file}`);
-          if (!res.ok) {
-            throw new Error(`HTTP ${res.status}`);
-          }
-          const md = await res.text();
-          const parsed = splitMarkdownIntoGuideSections(md, {
-            docKey: meta.key,
-            fallbackTitle: meta.label
-          });
-          return {
-            ...parsed,
-            icon: meta.icon,
-            label: meta.label,
-            file: meta.file,
-            loadError: null
-          };
-        } catch (err) {
-          return {
-            id: `guide:${meta.key}`,
-            docKey: meta.key,
-            title: meta.label,
-            label: meta.label,
-            icon: meta.icon,
-            file: meta.file,
-            intro: '',
-            fullMarkdown: '',
-            sections: [],
-            searchText: meta.label.toLowerCase(),
-            loadError: err?.message || 'Unable to load guide file'
-          };
-        }
-      })
-    );
-
-    state.guides = loaded;
-    state.guidesLoaded = true;
-
-    const countEl = document.getElementById('count-guides');
-    if (countEl) countEl.textContent = String(loaded.length);
-
-    renderGuidesTree(state.searchQuery.toLowerCase().trim());
-    return loaded;
-  })();
-
-  return studioGuidesLoadPromise;
+  return guidesCtrl ? guidesCtrl.loadStudioGuides() : [];
 }
 
 function renderGuidesTree(query = '') {
-  const sectionEl = document.getElementById('root-section-guides');
-  const containerEl = document.getElementById('tree-guides');
-  if (!sectionEl || !containerEl) return;
-
-  sectionEl.style.display = state.guidesHidden ? 'none' : '';
-  if (state.guidesHidden) return;
-
-  containerEl.innerHTML = '';
-
-  const isGuideIdSelected = (id) =>
-    state.selectedItemId === id || (state.splitActive && state.secondaryItemId === id);
-
-  for (const guide of state.guides) {
-    const matchingSections = query
-      ? guide.sections.filter(s => s.searchText.includes(query))
-      : guide.sections;
-
-    const guideTitleMatches = !query || guide.label.toLowerCase().includes(query) || guide.title.toLowerCase().includes(query);
-    if (query && !guideTitleMatches && matchingSections.length === 0) {
-      continue;
-    }
-
-    const sectionsToShow = query && !guideTitleMatches ? matchingSections : guide.sections;
-    const isExpanded = Boolean(query) || state.expandedGuideKeys.has(guide.docKey);
-    const hasSections = sectionsToShow.length > 0;
-
-    const li = document.createElement('li');
-    li.className = 'navigator-item navigator-guide-item';
-    li.setAttribute('data-id', guide.id);
-    li.setAttribute('draggable', 'false');
-
-    const row = document.createElement('div');
-    row.className = `navigator-item-row ${isGuideIdSelected(guide.id) ? 'selected' : ''}`;
-    row.style.paddingLeft = '10px';
-
-    const chevron = document.createElement('span');
-    chevron.className = `navigator-chevron ${hasSections ? (isExpanded ? 'expanded' : '') : 'hidden'}`;
-    chevron.textContent = '▶';
-    chevron.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (state.expandedGuideKeys.has(guide.docKey)) {
-        state.expandedGuideKeys.delete(guide.docKey);
-      } else {
-        state.expandedGuideKeys.add(guide.docKey);
-      }
-      renderGuidesTree(query);
-    });
-
-    const icon = document.createElement('span');
-    icon.className = 'navigator-item-icon';
-    icon.textContent = guide.icon;
-
-    const title = document.createElement('span');
-    title.className = 'navigator-item-title';
-    title.textContent = guide.label;
-    title.title = `${guide.title} (${guide.sections.length} sections)`;
-
-    const actions = document.createElement('div');
-    actions.className = 'navigator-item-actions';
-
-    const splitBtn = document.createElement('button');
-    splitBtn.className = 'navigator-item-action-btn';
-    splitBtn.title = 'Open full guide in Split Screen';
-    splitBtn.textContent = '◫';
-    splitBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      state.expandedGuideKeys.add(guide.docKey);
-      selectGuide(guide.docKey, null, 'secondary');
-    });
-    actions.appendChild(splitBtn);
-
-    row.appendChild(chevron);
-    row.appendChild(icon);
-    row.appendChild(title);
-    row.appendChild(actions);
-
-    row.addEventListener('click', () => {
-      state.expandedGuideKeys.add(guide.docKey);
-      selectGuide(guide.docKey, null, state.activePaneTarget);
-    });
-
-    li.appendChild(row);
-
-    if (hasSections && isExpanded) {
-      const subList = document.createElement('ul');
-      subList.className = 'navigator-node-list';
-
-      for (const sec of sectionsToShow) {
-        const secLi = document.createElement('li');
-        secLi.className = 'navigator-item navigator-guide-section';
-        secLi.setAttribute('data-id', sec.id);
-        secLi.setAttribute('draggable', 'false');
-
-        const secRow = document.createElement('div');
-        secRow.className = `navigator-item-row ${isGuideIdSelected(sec.id) ? 'selected' : ''}`;
-        secRow.style.paddingLeft = '26px';
-
-        const spacer = document.createElement('span');
-        spacer.className = 'navigator-chevron hidden';
-        spacer.textContent = '▶';
-
-        const secIcon = document.createElement('span');
-        secIcon.className = 'navigator-item-icon';
-        secIcon.textContent = '📖';
-
-        const secTitle = document.createElement('span');
-        secTitle.className = 'navigator-item-title';
-        secTitle.textContent = sec.title;
-        secTitle.title = `${guide.label} — ${sec.title}`;
-
-        const secActions = document.createElement('div');
-        secActions.className = 'navigator-item-actions';
-
-        const secSplitBtn = document.createElement('button');
-        secSplitBtn.className = 'navigator-item-action-btn';
-        secSplitBtn.title = 'Open section in Split Screen';
-        secSplitBtn.textContent = '◫';
-        secSplitBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          selectGuide(guide.docKey, sec.index, 'secondary');
-        });
-        secActions.appendChild(secSplitBtn);
-
-        secRow.appendChild(spacer);
-        secRow.appendChild(secIcon);
-        secRow.appendChild(secTitle);
-        secRow.appendChild(secActions);
-
-        secRow.addEventListener('click', () => {
-          selectGuide(guide.docKey, sec.index, state.activePaneTarget);
-        });
-
-        secLi.appendChild(secRow);
-        subList.appendChild(secLi);
-      }
-
-      li.appendChild(subList);
-    }
-
-    containerEl.appendChild(li);
-  }
-}
-
-async function selectGuide(docKey, sectionIndex = null, targetPane = 'primary') {
-  if (!state.guidesLoaded) {
-    await loadStudioGuides();
-  }
-
-  const guide = state.guides.find(g => g.docKey === docKey) || state.guides[0];
-  if (!guide) return;
-
-  if (targetPane === 'secondary') {
-    ensureSplitScreenVisible();
-  }
-
-  const editor = targetPane === 'primary' ? primaryEditor : secondaryEditor;
-  if (editor && editor.hasPendingSave()) {
-    await editor.saveNow();
-  }
-
-  const validIndex =
-    typeof sectionIndex === 'number' &&
-    sectionIndex >= 0 &&
-    sectionIndex < guide.sections.length
-      ? sectionIndex
-      : null;
-
-  const section = validIndex !== null ? guide.sections[validIndex] : null;
-  const activeId = section ? section.id : guide.id;
-
-  if (targetPane === 'primary') {
-    state.selectedItemId = activeId;
-  } else {
-    state.secondaryItemId = activeId;
-  }
-
-  const iconEl = document.getElementById(`${targetPane}-item-icon`);
-  const titleEl = document.getElementById(`${targetPane}-item-title`);
-  const modeBadgeEl = document.getElementById(`${targetPane}-pane-mode`);
-  const statsEl = document.getElementById(`${targetPane}-pane-stats`);
-
-  if (iconEl) iconEl.textContent = guide.icon;
-  if (titleEl) titleEl.textContent = section ? section.title : guide.label;
-  if (modeBadgeEl) modeBadgeEl.textContent = 'Guide · Read-Only';
-  if (statsEl) {
-    statsEl.textContent = section
-      ? `${guide.label} · ${validIndex + 1} / ${guide.sections.length}`
-      : `${guide.sections.length} ${guide.sections.length === 1 ? 'section' : 'sections'}`;
-  }
-
-  if (targetPane === 'primary') {
-    const activePageEl = document.getElementById('stat-active-page');
-    const activeSecEl = document.getElementById('stat-active-section');
-    if (activePageEl) activePageEl.textContent = 'Guide';
-    if (activeSecEl) activeSecEl.textContent = 'Read-only';
-  }
-
-  let bodyHtml = '';
-  if (guide.loadError) {
-    bodyHtml = `
-      <div class="doc-viewer">
-        <h1>${escapeSyncHtml(guide.label)}</h1>
-        <div style="padding: 12px 14px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-secondary);">
-          <p><strong>Could not load <code>${escapeSyncHtml(guide.file)}</code> automatically.</strong></p>
-          <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 0;">Serve Manuscript Studio over a local HTTP server (e.g. <code>python3 -m http.server 8080</code>) or GitHub Pages so built-in Markdown guides can be loaded and cached offline.</p>
-        </div>
-      </div>
-    `;
-  } else {
-    const showSideBySideBtn = targetPane === 'primary' && !state.splitActive && window.innerWidth > 900;
-    const bannerActions = [];
-    if (section) {
-      bannerActions.push('<button type="button" class="nav-btn" data-guide-action="full" style="padding: 4px 8px; font-size: 0.78rem;">View Full Guide</button>');
-    }
-    if (showSideBySideBtn) {
-      bannerActions.push('<button type="button" class="nav-btn" data-guide-action="split" style="padding: 4px 8px; font-size: 0.78rem;">◫ Open Side-by-Side</button>');
-    }
-
-    const introCallout = section && validIndex === 0 && guide.intro
-      ? `<div class="doc-viewer" style="margin-bottom: 16px;">${renderDocMarkdown(guide.intro)}</div>`
-      : '';
-
-    const renderedBody = section
-      ? renderDocMarkdown(section.markdown)
-      : renderDocMarkdown(guide.fullMarkdown);
-
-    let navHtml = '';
-    if (section && guide.sections.length > 1) {
-      const prevSec = validIndex > 0 ? guide.sections[validIndex - 1] : null;
-      const nextSec = validIndex < guide.sections.length - 1 ? guide.sections[validIndex + 1] : null;
-      navHtml = `
-        <div class="guide-section-nav">
-          ${prevSec
-            ? `<button type="button" class="guide-section-nav-btn" data-guide-nav="${prevSec.index}">← <span>${escapeSyncHtml(prevSec.title)}</span></button>`
-            : '<span></span>'}
-          ${nextSec
-            ? `<button type="button" class="guide-section-nav-btn" data-guide-nav="${nextSec.index}"><span>${escapeSyncHtml(nextSec.title)}</span> →</button>`
-            : '<span></span>'}
-        </div>
-      `;
-    }
-
-    bodyHtml = `
-      <div class="guide-pane-banner">
-        <div class="guide-pane-banner-meta">
-          <span class="guide-readonly-pill">${escapeSyncHtml(guide.label)}</span>
-          <span>Read-only · Never exported or synced to your book</span>
-        </div>
-        ${bannerActions.length ? `<div class="guide-pane-actions">${bannerActions.join('')}</div>` : ''}
-      </div>
-      ${introCallout}
-      <div class="doc-viewer">${renderedBody}</div>
-      ${navHtml}
-    `;
-  }
-
-  editor.loadReadOnlyView(bodyHtml);
-
-  // Bind guide actions & cross-doc links inside the rendered canvas
-  const canvasEl = editor.containerEl;
-  canvasEl.querySelectorAll('a[data-doc-file]').forEach(link => {
-    link.addEventListener('click', (e) => {
-      e.preventDefault();
-      const targetDoc = link.getAttribute('data-doc-file');
-      if (targetDoc) {
-        state.expandedGuideKeys.add(targetDoc);
-        selectGuide(targetDoc, null, targetPane);
-      }
-    });
-  });
-
-  canvasEl.querySelectorAll('[data-guide-nav]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const nextIdx = parseInt(btn.getAttribute('data-guide-nav'), 10);
-      if (!Number.isNaN(nextIdx)) {
-        selectGuide(guide.docKey, nextIdx, targetPane);
-      }
-    });
-  });
-
-  const fullBtn = canvasEl.querySelector('[data-guide-action="full"]');
-  if (fullBtn) {
-    fullBtn.addEventListener('click', () => {
-      selectGuide(guide.docKey, null, targetPane);
-    });
-  }
-
-  const splitSideBtn = canvasEl.querySelector('[data-guide-action="split"]');
-  if (splitSideBtn) {
-    splitSideBtn.addEventListener('click', async () => {
-      await selectGuide(guide.docKey, validIndex, 'secondary');
-      // Restore the user's manuscript document in the left pane
-      const fallbackDoc =
-        (state.lastDocumentItemId && state.allItems.find(i => i.id === state.lastDocumentItemId)) ||
-        collectDescendantDocuments(null, 'manuscript')[0] ||
-        state.allItems.find(i => i.type === 'document');
-      if (fallbackDoc) {
-        await selectItem(fallbackDoc.id, 'primary');
-      }
-    });
-  }
-
-  if (inspectorCtrl && (targetPane === 'primary' || targetPane === state.activePaneTarget)) {
-    inspectorCtrl.setActiveItem(null, { guideTitle: section ? section.title : guide.label });
-  }
-
-  if (isMobileViewport()) {
-    closeMobileDrawers();
-  }
-
-  renderNavigatorTree();
+  if (guidesCtrl) guidesCtrl.renderGuidesTree(query);
 }
 
 async function openGuideInWorkspace(docKey = 'user-guide.md', sectionIndex = 0) {
-  // Always ensure the Guides root is visible and expanded
-  state.guidesHidden = false;
-  localStorage.setItem('manuscript_guides_hidden', 'false');
-
-  const guidesList = document.getElementById('tree-guides');
-  const guidesChevron = document.getElementById('chevron-guides');
-  if (guidesList) guidesList.style.display = 'block';
-  if (guidesChevron) guidesChevron.classList.add('expanded');
-
-  state.expandedGuideKeys.add(docKey);
-  await loadStudioGuides();
-
-  // On desktop, open side-by-side in Split Screen so the manuscript stays untouched on the left
-  const targetPane = window.innerWidth > 900 ? 'secondary' : 'primary';
-  await selectGuide(docKey, sectionIndex, targetPane);
+  if (guidesCtrl) await guidesCtrl.openGuideInWorkspace(docKey, sectionIndex);
 }

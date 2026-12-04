@@ -31,11 +31,11 @@ A fast, lightweight, personal writing studio designed for long-form manuscripts,
    * **Split-Screen Workspace:** Open two independent panes side-by-side (e.g. drafting a page while referencing your outline or Reference notes).
    * **Focus Mode & Responsive Mobile Drawer:** Collapse the Navigator on desktop (`Ctrl+Shift+B`), enter distraction-free Focus Mode (`Ctrl+Shift+F`), or write comfortably on phones with a slide-out Navigator drawer and touch-friendly item reordering.
    * **Find & Replace:** In-page (`Ctrl+F` / `Ctrl+H`) and project-wide (`Ctrl+Shift+H`) search and replace with case, whole-word, and regex options.
-   * **Document Inspector & Word-Count Goals:** Manage per-page Status and Synopsis (synced via YAML front matter), track live word counts for the active page, selected section, manuscript target, and writing session.
+   * **Document Inspector, Goals & Snapshots:** Manage per-page Status and Synopsis (synced via YAML front matter), track live word counts against Manuscript and Session targets, capture local page snapshots with line-by-line diff/restore, and preview incoming GitHub or local folder diffs (with automatic pre-pull safety backups).
 
 5. **Multi-Format Export**
    * Select whole manuscript or specific chapters/scenes.
-   * Export to Markdown (`.md`), Plain Text (`.txt`), self-contained HTML (`.html`), or print-ready PDF (`.pdf`).
+   * Export 100% offline to **Microsoft Word (`.docx`)**, **E-Book (`.epub`)**, Markdown (`.md`), Plain Text (`.txt`), self-contained HTML (`.html`), or print-ready PDF (`.pdf`).
 
 6. **Customisable Typography & Appearance**
    * Instant font and size adjustment via the top-bar **`Aa Fonts & Appearance`** dialogue.

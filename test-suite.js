@@ -38,6 +38,17 @@ import {
   parseFrontMatter as sharedParseFrontMatter,
   buildProjectManifest
 } from './sync-format.js';
+import {
+  computeLineDiff,
+  renderDiffHtml,
+  computeTreeSyncDiff
+} from './diff-snapshots.js';
+import {
+  crc32,
+  buildZipArchive,
+  buildDocxArchive,
+  buildEpubArchive
+} from './zip-export.js';
 import { rtfToMarkdown, parseMarkdownToTree, parseManuscriptFolderFiles, importProjectFromJson } from './importer.js';
 import {
   slugify,
@@ -708,7 +719,22 @@ console.log('✓ Document Inspector and Word-Count Goals tests passed');
 
 // 14. PWA cache, HTML wiring, and version consistency integrity checks
 const swSrc = fs.readFileSync(new URL('./sw.js', import.meta.url), 'utf8');
-for (const mod of ['app.js', 'db.js', 'editor.js', 'sync-format.js', 'fs-sync.js', 'github-sync.js', 'importer.js', 'compiler.js', 'find-replace.js', 'inspector.js']) {
+for (const mod of [
+  'app.js',
+  'db.js',
+  'editor.js',
+  'sync-format.js',
+  'fs-sync.js',
+  'github-sync.js',
+  'importer.js',
+  'compiler.js',
+  'zip-export.js',
+  'find-replace.js',
+  'inspector.js',
+  'diff-snapshots.js',
+  'typography.js',
+  'guides.js'
+]) {
   assert(swSrc.includes(`./${mod}`), `Service Worker sw.js must cache ./${mod}`);
 }
 const indexHtml = fs.readFileSync(new URL('./index.html', import.meta.url), 'utf8');
@@ -721,7 +747,11 @@ for (const reqId of [
   'btn-exit-focus',
   'btn-toggle-inspector',
   'inspector-sidebar',
-  'goal-status-indicator'
+  'goal-status-indicator',
+  'inspector-snapshots-section',
+  'btn-take-snapshot',
+  'btn-project-snapshots',
+  'inspector-snapshots-list'
 ]) {
   assert(indexHtml.includes(`id="${reqId}"`), `index.html missing required element id="${reqId}"`);
 }
@@ -756,4 +786,90 @@ assert.strictEqual(
   'Should pick second Manuscript doc rather than folder or rubbish'
 );
 console.log('✓ PWA cache, HTML wiring, split-screen targeting, and version checks passed');
+
+// 16. Line Diff & Pre-Pull Tree Sync Diff tests (diff-snapshots.js)
+const diffIdentical = computeLineDiff('Line 1\nLine 2', 'Line 1\nLine 2');
+assert.strictEqual(diffIdentical.hasChanges, false);
+assert.strictEqual(diffIdentical.addedLines, 0);
+assert.strictEqual(diffIdentical.removedLines, 0);
+
+const diffEdits = computeLineDiff('Opening line.\nOld middle line.\nClosing line.', 'Opening line.\nNew middle line.\nExtra line.\nClosing line.');
+assert.strictEqual(diffEdits.hasChanges, true);
+assert.strictEqual(diffEdits.removedLines, 1);
+assert.strictEqual(diffEdits.addedLines, 2);
+const diffHtml = renderDiffHtml(computeLineDiff('Safe <script>old</script>', 'Safe <b>new</b>'));
+assert(!diffHtml.includes('<script>'), 'Diff HTML renderer must escape tags safely');
+assert(diffHtml.includes('diff-line-add') && diffHtml.includes('diff-line-remove'));
+
+const localSyncItems = [
+  { id: 'ch1', parent_id: null, root_type: 'manuscript', type: 'folder', title: 'Chapter 1', sort_order: 0 },
+  { id: 'sc1', parent_id: 'ch1', root_type: 'manuscript', type: 'document', title: 'Opening', content: 'Old text here.', status: 'Draft', synopsis: '', sort_order: 0 },
+  { id: 'sc2', parent_id: 'ch1', root_type: 'manuscript', type: 'document', title: 'Local Only', content: 'Unsynced scene.', status: 'Draft', synopsis: '', sort_order: 1 },
+  { id: 'rf1', parent_id: null, root_type: 'reference', type: 'document', title: 'Notes', content: 'Same notes.', status: 'Notes', synopsis: '', sort_order: 0 }
+];
+const incomingSyncTrees = {
+  manuscript: [
+    {
+      type: 'folder',
+      title: 'Chapter 1',
+      children: [
+        { type: 'document', title: 'Opening', content: 'Revised text here with more words.', status: 'Draft', synopsis: '' },
+        { type: 'document', title: 'Remote Scene', content: 'Added from phone.', status: 'Draft', synopsis: '' }
+      ]
+    }
+  ],
+  reference: [
+    { type: 'document', title: 'Notes', content: 'Same notes.', status: 'Notes', synopsis: '' }
+  ]
+};
+const treeDiff = computeTreeSyncDiff(localSyncItems, incomingSyncTrees);
+assert.strictEqual(treeDiff.hasChanges, true);
+assert.strictEqual(treeDiff.added.length, 1);
+assert.strictEqual(treeDiff.added[0].title, 'Remote Scene');
+assert.strictEqual(treeDiff.modified.length, 1);
+assert.strictEqual(treeDiff.modified[0].title, 'Opening');
+assert(treeDiff.modified[0].wordDelta > 0);
+assert.strictEqual(treeDiff.removed.length, 1);
+assert.strictEqual(treeDiff.removed[0].title, 'Local Only');
+assert.strictEqual(treeDiff.unchangedCount, 1);
+console.log('✓ Line diff and pre-pull sync diff tests passed');
+
+// 17. Zero-dependency ZIP, DOCX (.docx), and EPUB (.epub) archive exporter tests (zip-export.js)
+assert.strictEqual(crc32(new TextEncoder().encode('123456789')), 0xcbf43926, 'CRC-32 must match IEEE 802.3 check vector');
+const simpleZip = buildZipArchive([{ name: 'hello.txt', data: 'Hello Manuscript Studio' }]);
+assert.strictEqual(simpleZip[0], 0x50); // 'P'
+assert.strictEqual(simpleZip[1], 0x4b); // 'K'
+assert.strictEqual(simpleZip[2], 0x03);
+assert.strictEqual(simpleZip[3], 0x04);
+
+const exportTestItems = [
+  { id: '1', title: 'Chapter One: Storm & Glass', type: 'folder', depth: 0, content: '' },
+  { id: '2', title: 'Scene 1', type: 'document', depth: 1, content: 'Julian read **bold**, *italic*, <u>underlined</u>, and [a link](https://example.com/a?x=1&y=2).\n\n> A quote.\n\n- Item A\n- Item B' },
+  { id: '3', title: 'Scene 2', type: 'document', depth: 1, content: 'Final scene with `code`.' }
+];
+const docxBytes = compileManuscript({
+  project: { title: 'Storm & Glass <Draft>', author: 'A. C. Croft', settings: { paragraph_indent: true } },
+  selectedItems: exportTestItems,
+  format: 'docx'
+});
+assert(docxBytes instanceof Uint8Array && docxBytes.length > 1000, 'DOCX export should return a non-empty Uint8Array');
+const docxAsText = new TextDecoder().decode(docxBytes);
+assert(docxAsText.includes('word/document.xml'), 'DOCX must contain word/document.xml');
+assert(docxAsText.includes('word/styles.xml'), 'DOCX must contain word/styles.xml');
+assert(docxAsText.includes('https://example.com/a?x=1&amp;y=2'), 'DOCX rels must XML-escape hyperlink URLs');
+assert(docxAsText.includes('<w:u w:val="single"/>'), 'DOCX must emit underline run formatting');
+
+const epubBytes = compileManuscript({
+  project: { title: 'Storm & Glass <Draft>', author: 'A. C. Croft', settings: { paragraph_indent: false } },
+  selectedItems: exportTestItems,
+  format: 'epub'
+});
+assert(epubBytes instanceof Uint8Array && epubBytes.length > 1000, 'EPUB export should return a non-empty Uint8Array');
+const epubAsText = new TextDecoder().decode(epubBytes);
+assert(epubAsText.includes('application/epub+zip'), 'EPUB must include uncompressed mimetype entry');
+assert(epubAsText.includes('OEBPS/content.opf'), 'EPUB must include OEBPS/content.opf');
+assert(epubAsText.includes('OEBPS/nav.xhtml'), 'EPUB must include EPUB 3 navigation document');
+assert(epubAsText.includes('OEBPS/toc.ncx'), 'EPUB must include EPUB 2 NCX fallback');
+assert(typeof buildDocxArchive === 'function' && typeof buildEpubArchive === 'function');
+console.log('✓ Zero-dependency ZIP, DOCX (.docx), and EPUB (.epub) export tests passed');
 console.log('--- ALL UNIT TESTS COMPLETED SUCCESSFULLY ---');

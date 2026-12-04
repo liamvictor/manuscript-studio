@@ -4,6 +4,7 @@
  */
 
 import { calculateWordCount, markdownToHtml } from './editor.js';
+import { buildDocxArchive, buildEpubArchive } from './zip-export.js';
 
 export function getFlattenedManuscriptItems(items) {
   const manuscriptItems = items.filter(i => i.root_type === 'manuscript');
@@ -53,6 +54,16 @@ export function compileManuscript({
       ? Boolean(options.paragraphIndent)
       : Boolean(project?.settings?.paragraph_indent);
     return compileHtml(title, author, totalWords, selectedItems, { ...options, paragraphIndent }, format === 'pdf');
+  } else if (format === 'docx') {
+    const paragraphIndent = options.paragraphIndent !== undefined
+      ? Boolean(options.paragraphIndent)
+      : Boolean(project?.settings?.paragraph_indent);
+    return buildDocxArchive({ title, author, totalWords, items: selectedItems, options: { ...options, paragraphIndent } });
+  } else if (format === 'epub') {
+    const paragraphIndent = options.paragraphIndent !== undefined
+      ? Boolean(options.paragraphIndent)
+      : Boolean(project?.settings?.paragraph_indent);
+    return buildEpubArchive({ title, author, totalWords, items: selectedItems, options: { ...options, paragraphIndent } });
   }
 
   throw new Error(`Unsupported format: ${format}`);

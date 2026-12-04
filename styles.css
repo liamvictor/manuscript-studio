@@ -1718,6 +1718,162 @@ html, body {
   color: var(--text-muted);
 }
 
+/* Inspector Snapshots & Unified Diff Viewer */
+.snapshot-capture-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.inspector-snapshots-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.snapshot-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 8px;
+  border-radius: 6px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.78rem;
+}
+
+.snapshot-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.snapshot-note {
+  font-weight: 600;
+  color: var(--text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.snapshot-meta {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.snapshot-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.diff-viewer {
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-primary);
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  line-height: 1.5;
+  overflow-x: auto;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.diff-line {
+  display: grid;
+  grid-template-columns: 38px 38px 18px 1fr;
+  padding: 1px 8px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.diff-line-add {
+  background: rgba(47, 133, 90, 0.16);
+}
+
+.diff-line-remove {
+  background: rgba(185, 56, 56, 0.16);
+}
+
+.diff-line-hunk {
+  background: var(--bg-secondary);
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.diff-gutter {
+  color: var(--text-subtle);
+  text-align: right;
+  padding-right: 8px;
+  user-select: none;
+}
+
+.diff-sign {
+  font-weight: 700;
+  user-select: none;
+}
+
+.diff-line-add .diff-sign { color: var(--success-color); }
+.diff-line-remove .diff-sign { color: var(--danger-color); }
+
+.diff-empty-msg {
+  padding: 14px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-secondary);
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+
+.sync-diff-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.sync-badge-add {
+  background: var(--success-light);
+  color: var(--success-color);
+}
+
+.sync-badge-mod {
+  background: var(--accent-light);
+  color: var(--accent-color);
+}
+
+.sync-badge-del {
+  background: var(--danger-light);
+  color: var(--danger-color);
+}
+
+.sync-diff-card {
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  margin-bottom: 10px;
+  overflow: hidden;
+  background: var(--bg-card);
+}
+
+.sync-diff-card summary {
+  padding: 8px 12px;
+  background: var(--bg-secondary);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.85rem;
+}
+
+.sync-diff-card-body {
+  padding: 10px 12px;
+}
+
 /* Distraction-Free Focus (Zen) Mode */
 .exit-focus-pill {
   display: none;

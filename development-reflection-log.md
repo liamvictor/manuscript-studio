@@ -51,14 +51,14 @@ Each candidate below is grounded in a direct audit of the current codebase.
 | :--- | :--- | :--- | :--- | :---: | :--- |
 | **C-05** | **Find & Replace (In-Page & Project-Wide)** | Navigator search currently filters the sidebar tree by title/content (`matchesSearch` in `app.js`), but cannot highlight matches inside the prose, step through occurrences, or replace text across a chapter or whole novel (e.g. renaming a character or fixing recurring phrasing). | In-page Find & Replace differs slightly between `contenteditable` (WYSIWYG) and `<textarea>` (Raw Markdown); project-wide search-and-replace over IndexedDB Markdown content is clean and deterministic if paired with a preview list and undo/confirmation. | Medium | Implemented (`v1.5.0`) |
 | **C-06** | **Document Inspector (Synopsis & Status) + Word-Count Goals** | The data model and sync formats **already store and serialise** `synopsis`, `status` (e.g. `Draft`, `Revised`, `Final`), and `project.settings.target_words` (default `50000`) in `db.js`, `fs-sync.js`, and `github-sync.js` — yet there is **no UI** to view or edit them. | Adding a collapsible Inspector drawer (or subtle header bar) plus a manuscript/session word-count progress bar unlocks existing infrastructure with zero schema migration. Must stay unobtrusive so the studio remains distraction-free. | Medium | Implemented (`v1.5.0`) |
-| **C-07** | **Sync Conflict Diff Preview & Local Snapshots** | Currently, when GitHub Sync or Local Folder Sync detects a conflict or external changes, the writer must choose between overwriting or pulling blindly. Similarly, there is no built-in per-page snapshot history before a major rewrite. | Even a simple line-by-line diff modal before pull/overwrite (and an IndexedDB `snapshots` store for manual or pre-pull checkpoints) dramatically reduces anxiety around multi-device sync and heavy editing. | Medium–Large | Under consideration |
-| **C-08** | **Additional Export Formats (DOCX / EPUB) & Cross-Pane Live Sync** | Agents, editors, and beta readers frequently request `.docx` (Word) or `.epub` files. Separately, in Split Screen, editing a page in one pane while the same page or its parent Continuous View is open in the other pane does not live-sync edits between panes. | Generating valid `.docx` or `.epub` without external dependencies requires a lightweight client-side ZIP writer (store-only ZIP is ~100 lines of vanilla JS) plus clean XML templates. Worth checking whether `.docx` or `.epub` matters most first. | Medium–Large | Under consideration |
+| **C-07** | **Sync Conflict Diff Preview & Local Snapshots** | Currently, when GitHub Sync or Local Folder Sync detects a conflict or external changes, the writer must choose between overwriting or pulling blindly. Similarly, there is no built-in per-page snapshot history before a major rewrite. | Even a simple line-by-line diff modal before pull/overwrite (and an IndexedDB `snapshots` store for manual or pre-pull checkpoints) dramatically reduces anxiety around multi-device sync and heavy editing. | Medium–Large | Implemented (`v1.6.0`) |
+| **C-08** | **Additional Export Formats (DOCX / EPUB) & Cross-Pane Live Sync** | Agents, editors, and beta readers frequently request `.docx` (Word) or `.epub` files. Separately, in Split Screen, editing a page in one pane while the same page or its parent Continuous View is open in the other pane does not live-sync edits between panes. | Generating valid `.docx` or `.epub` without external dependencies requires a lightweight client-side ZIP writer (store-only ZIP is ~100 lines of vanilla JS) plus clean XML templates. Worth checking whether `.docx` or `.epub` matters most first. | Medium–Large | Implemented (`v1.6.0`) |
 
 #### Tier 3 — Architecture, Maintainability & Quality
 
 | ID | Proposed Change | Why / Codebase Evidence | Trade-offs & Considerations | Effort | Status |
 | :--- | :--- | :--- | :--- | :---: | :--- |
-| **C-09** | **Modularise `app.js` (3,257 lines)** | `app.js` currently orchestrates state, Navigator rendering, drag-and-drop, all 10+ modals, typography, sync flows, and Studio Guides in a single file. Adding new features (Inspector, Find & Replace, Mobile Drawer) will make it harder to navigate and test safely. | Zero-build ES modules support clean splitting (e.g. `navigator.js`, `modals-sync.js`, `modals-project.js`, `guides.js`), but remember to register any new JS files in `sw.js` `ASSETS_TO_CACHE`. | Medium | Under consideration |
+| **C-09** | **Modularise `app.js` (3,257 lines)** | `app.js` currently orchestrates state, Navigator rendering, drag-and-drop, all 10+ modals, typography, sync flows, and Studio Guides in a single file. Adding new features (Inspector, Find & Replace, Mobile Drawer) will make it harder to navigate and test safely. | Zero-build ES modules support clean splitting (e.g. `navigator.js`, `modals-sync.js`, `modals-project.js`, `guides.js`), but remember to register any new JS files in `sw.js` `ASSETS_TO_CACHE`. | Medium | Partially implemented (`v1.6.0`) |
 | **C-10** | **Deduplicate Shared Sync Helpers & Unify Version Metadata** | `fs-sync.js` and `github-sync.js` duplicate `formatFrontMatter` / `formatDiskFrontMatter`, `parseFrontMatter` / `parseDiskFrontMatter`, `prettifySegmentTitle`, `padIndex`, and manifest building. Also, version strings live separately in `app.js` (`APP_VERSION`), `index.html`, and `sw.js` (`CACHE_NAME`). | Extracting `sync-format.js` prevents subtle drift between Local Folder Sync and GitHub Sync. Rendering the version badge purely from `APP_VERSION` reduces manual sync points. | Small | Implemented (`v1.5.0`) |
 | **C-11** | **Expand Automated Test Coverage** | `test-suite.js` has solid pure-function coverage for sync/import/compiler, but lacks Markdown ↔ HTML round-trip tests, `db.js` hierarchy/rubbish tests, and UI smoke tests for regressions. | Pure round-trip tests can run immediately in Node (with a lightweight DOM helper or pure parser tests); headless browser E2E tests (e.g. Playwright) could be optional dev-only tooling so the app itself stays zero-dependency. | Small–Medium | Partially implemented (`v1.5.0`) |
 
@@ -93,6 +93,7 @@ Use this table to record what we decide to adopt, defer, modify, or drop as we r
 | :--- | :--- | :--- | :--- |
 | 2026-12-04 | C-01 – C-12 | Proposed | Initial baseline review at `v1.3.3` (`e0d7887`). Awaiting user prioritisation. |
 | 2026-12-04 | C-01 – C-06, C-10, C-11 | Implemented (`v1.5.0`) | Built via `/goal` run in working tree for user review and branch testing before merging into `main`. New features isolated into `sync-format.js`, `find-replace.js`, and `inspector.js`. |
+| 2026-12-04 | C-07, C-08, C-09 (partial), C-11 | Implemented (`v1.6.0`) | Added zero-dependency `.docx` and `.epub` export (`zip-export.js`), IndexedDB `snapshots` store + pre-pull Sync Diff Preview (`diff-snapshots.js`), and extracted `typography.js` and `guides.js` out of `app.js`. |
 
 ---
 
@@ -137,8 +138,27 @@ Use this table to record what we decide to adopt, defer, modify, or drop as we r
 - Test `Ctrl+F`, `Ctrl+H`, `Ctrl+Shift+H` (Project-Wide Replace), `Ctrl+Shift+F` (Focus Mode), and `Ctrl+Shift+I` (Inspector + Word-Count Goals).
 
 ### Still Open for Future Iterations
-- **`C-07`:** Sync Conflict Diff Preview & Local Snapshots
-- **`C-08`:** Additional Export Formats (`.docx` / `.epub`) & Split-Screen Live Cross-Pane Sync
-- **`C-09`:** Modularise remaining legacy modals in `app.js`
-- **`C-11` (remaining):** IndexedDB integration tests & optional Playwright E2E suite
+- **`C-09` (remaining):** Extract legacy sync/project/import modals out of `app.js` if desired
+- **`C-11` (remaining):** Optional Playwright browser E2E smoke suite
 - **`C-12`:** Non-GitHub cloud sync backends / Reference image attachments
+
+---
+
+## Log Entry 3 — `v1.6.0` Implementation Summary (Snapshots, Sync Diff Preview, DOCX/EPUB Export & Modularisation)
+
+- **Date:** 4 December 2026
+- **Version:** `v1.6.0` (IndexedDB `DB_VERSION = 3`, Service Worker cache `manuscript-studio-v22`)
+- **What Changed:**
+  1. **Local Page Snapshots & Pre-Pull Safety Backups (`db.js`, `inspector.js`, `diff-snapshots.js`, `app.js` — `C-07`):**
+     - Upgraded IndexedDB schema to `v3` adding the `snapshots` object store (`project_id`, `item_id`, `title`, `path_label`, `content`, `synopsis`, `status`, `note`, `created_at`).
+     - Added the **Snapshots** card inside the Document Inspector (`📸 Save`, `Diff`, `✕`, and `All Backups…` modal) with automatic safety snapshots taken before restoring a snapshot or pulling from GitHub/Disk.
+  2. **Pre-Pull Sync Diff Preview (`diff-snapshots.js`, `github-sync.js`, `app.js` — `C-07`):**
+     - Added non-destructive `previewPullFromGitHub()` in `github-sync.js` and `computeTreeSyncDiff()` + `computeLineDiff()` + XSS-safe `renderDiffHtml()` in `diff-snapshots.js`.
+     - Added **🔎 Preview Pull Diff** to both the **Direct GitHub Sync** and **Local Folder Sync** modals showing Added / Modified / Removed / Unchanged counts and expandable line-by-line diffs before pulling.
+  3. **Zero-Dependency `.docx` & `.epub` Export (`zip-export.js`, `compiler.js`, `app.js` — `C-08`):**
+     - Built a pure-JS IEEE CRC-32 + PKZIP (STORE) archive writer (`buildZipArchive`), OOXML Word generator (`buildDocxArchive` with styles, title page, page breaks, clickable external hyperlinks, bold/italic/underline/strikethrough/code, quotes, lists, and per-project paragraph indent), and EPUB 3 + EPUB 2 NCX e-book generator (`buildEpubArchive`).
+     - Added **Microsoft Word (`.docx`)** and **E-Book (`.epub`)** options to the Export Manuscript modal.
+  4. **Modularisation (`typography.js`, `guides.js`, `app.js` — `C-09`):**
+     - Extracted Typography settings & modal into `typography.js` and Built-In Studio Guides into `guides.js`, reducing `app.js` size even while adding `v1.6.0` features.
+  5. **PWA Cache & Documentation (`sw.js`, `user-guide.md`, `readme.md`, `test-suite.js`):**
+     - Cached all 4 new modules in `sw.js` (`manuscript-studio-v22`), updated `user-guide.md` and `readme.md`, and expanded `test-suite.js` (plus Python `zipfile` + strict XML/XHTML validation of generated `.docx` and `.epub` files).

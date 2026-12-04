@@ -124,16 +124,25 @@ export class InspectorController {
   constructor({
     sidebarEl,
     onUpdateItemMeta,
-    onUpdateProjectTargets
+    onUpdateProjectTargets,
+    onTakeSnapshot = null,
+    onCompareSnapshot = null,
+    onDeleteSnapshot = null,
+    onOpenProjectSnapshots = null
   }) {
     this.sidebarEl = sidebarEl;
     this.onUpdateItemMeta = onUpdateItemMeta;
     this.onUpdateProjectTargets = onUpdateProjectTargets;
+    this.onTakeSnapshot = onTakeSnapshot;
+    this.onCompareSnapshot = onCompareSnapshot;
+    this.onDeleteSnapshot = onDeleteSnapshot;
+    this.onOpenProjectSnapshots = onOpenProjectSnapshots;
 
     this.activeItem = null;
     this.activeGuideTitle = null;
     this.project = null;
     this.allItems = [];
+    this.activeSnapshots = [];
     this.sessionStartWordsByProject = new Map();
     this.synopsisSaveTimer = null;
 
@@ -161,6 +170,26 @@ export class InspectorController {
     this.resetSessionBtn = this.sidebarEl.querySelector('#btn-reset-session-goal');
 
     this.statusBreakdownEl = this.sidebarEl.querySelector('#inspector-status-breakdown');
+
+    this.snapshotNoteInput = this.sidebarEl.querySelector('#inspector-snapshot-note');
+    this.btnTakeSnapshot = this.sidebarEl.querySelector('#btn-take-snapshot');
+    this.btnProjectSnapshots = this.sidebarEl.querySelector('#btn-project-snapshots');
+    this.snapshotsListEl = this.sidebarEl.querySelector('#inspector-snapshots-list');
+
+    if (this.btnTakeSnapshot) {
+      this.btnTakeSnapshot.addEventListener('click', () => {
+        if (!this.activeItem || this.activeItem.type !== 'document' || !this.onTakeSnapshot) return;
+        const note = this.snapshotNoteInput ? this.snapshotNoteInput.value.trim() : '';
+        if (this.snapshotNoteInput) this.snapshotNoteInput.value = '';
+        this.onTakeSnapshot(this.activeItem, note);
+      });
+    }
+
+    if (this.btnProjectSnapshots) {
+      this.btnProjectSnapshots.addEventListener('click', () => {
+        if (this.onOpenProjectSnapshots) this.onOpenProjectSnapshots();
+      });
+    }
 
     if (this.statusSelectEl) {
       this.statusSelectEl.addEventListener('change', () => {
@@ -228,6 +257,75 @@ export class InspectorController {
 
     this.renderGoals();
     this.renderItemStatsOnly();
+    this.updateSnapshotControlsState();
+  }
+
+  updateSnapshotControlsState() {
+    const canSnap = Boolean(this.activeItem && this.activeItem.type === 'document' && !this.activeGuideTitle);
+    if (this.btnTakeSnapshot) this.btnTakeSnapshot.disabled = !canSnap;
+    if (this.snapshotNoteInput) {
+      this.snapshotNoteInput.disabled = !canSnap;
+      this.snapshotNoteInput.placeholder = canSnap
+        ? 'Optional label (e.g. Before rewrite)…'
+        : 'Select a page to take a snapshot';
+    }
+  }
+
+  setSnapshots(snapshots = []) {
+    this.activeSnapshots = snapshots || [];
+    this.updateSnapshotControlsState();
+    if (!this.snapshotsListEl) return;
+
+    if (!this.activeItem || this.activeItem.type !== 'document' || this.activeGuideTitle) {
+      this.snapshotsListEl.innerHTML = '<span class="inspector-muted">Select an individual page to manage its snapshots, or click All Backups.</span>';
+      return;
+    }
+
+    if (this.activeSnapshots.length === 0) {
+      this.snapshotsListEl.innerHTML = '<span class="inspector-muted">No snapshots for this page yet.</span>';
+      return;
+    }
+
+    this.snapshotsListEl.innerHTML = this.activeSnapshots
+      .map(snap => {
+        const words = calculateWordCount(snap.content || '');
+        const when = new Date(snap.created_at).toLocaleString('en-GB', {
+          day: '2-digit',
+          month: 'short',
+          hour: '2-digit',
+          minute: '2-digit'
+        });
+        const label = snap.note || 'Snapshot';
+        return `
+          <div class="snapshot-row">
+            <div class="snapshot-row-top">
+              <span class="snapshot-note" title="${escapeHtml(label)}">${escapeHtml(label)}</span>
+              <div class="snapshot-actions">
+                <button type="button" class="navigator-item-action-btn" data-snap-compare="${escapeHtml(snap.id)}" title="Compare &amp; restore">Diff</button>
+                <button type="button" class="navigator-item-action-btn" data-snap-delete="${escapeHtml(snap.id)}" title="Delete snapshot">✕</button>
+              </div>
+            </div>
+            <div class="snapshot-meta">${escapeHtml(when)} · ${words.toLocaleString('en-GB')} words</div>
+          </div>
+        `;
+      })
+      .join('');
+
+    this.snapshotsListEl.querySelectorAll('[data-snap-compare]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const snapId = btn.getAttribute('data-snap-compare');
+        const snap = this.activeSnapshots.find(s => s.id === snapId);
+        if (snap && this.onCompareSnapshot) this.onCompareSnapshot(snap);
+      });
+    });
+
+    this.snapshotsListEl.querySelectorAll('[data-snap-delete]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const snapId = btn.getAttribute('data-snap-delete');
+        const snap = this.activeSnapshots.find(s => s.id === snapId);
+        if (snap && this.onDeleteSnapshot) this.onDeleteSnapshot(snap);
+      });
+    });
   }
 
   setActiveItem(item, { guideTitle = null } = {}) {
@@ -260,6 +358,7 @@ export class InspectorController {
         this.synopsisInputEl.placeholder = 'Read-only Studio Guide';
       }
       if (this.itemStatsGridEl) this.itemStatsGridEl.innerHTML = '';
+      this.setSnapshots([]);
       return;
     }
 
@@ -274,6 +373,7 @@ export class InspectorController {
         this.synopsisInputEl.placeholder = 'Select a page to edit its synopsis…';
       }
       if (this.itemStatsGridEl) this.itemStatsGridEl.innerHTML = '';
+      this.setSnapshots([]);
       return;
     }
 
@@ -311,6 +411,75 @@ export class InspectorController {
     }
 
     this.renderItemStatsOnly();
+    this.updateSnapshotControlsState();
+  }
+
+  updateSnapshotControlsState() {
+    const canSnap = Boolean(this.activeItem && this.activeItem.type === 'document' && !this.activeGuideTitle);
+    if (this.btnTakeSnapshot) this.btnTakeSnapshot.disabled = !canSnap;
+    if (this.snapshotNoteInput) {
+      this.snapshotNoteInput.disabled = !canSnap;
+      this.snapshotNoteInput.placeholder = canSnap
+        ? 'Optional label (e.g. Before rewrite)…'
+        : 'Select a page to take a snapshot';
+    }
+  }
+
+  setSnapshots(snapshots = []) {
+    this.activeSnapshots = snapshots || [];
+    this.updateSnapshotControlsState();
+    if (!this.snapshotsListEl) return;
+
+    if (!this.activeItem || this.activeItem.type !== 'document' || this.activeGuideTitle) {
+      this.snapshotsListEl.innerHTML = '<span class="inspector-muted">Select an individual page to manage its snapshots, or click All Backups.</span>';
+      return;
+    }
+
+    if (this.activeSnapshots.length === 0) {
+      this.snapshotsListEl.innerHTML = '<span class="inspector-muted">No snapshots for this page yet.</span>';
+      return;
+    }
+
+    this.snapshotsListEl.innerHTML = this.activeSnapshots
+      .map(snap => {
+        const words = calculateWordCount(snap.content || '');
+        const when = new Date(snap.created_at).toLocaleString('en-GB', {
+          day: '2-digit',
+          month: 'short',
+          hour: '2-digit',
+          minute: '2-digit'
+        });
+        const label = snap.note || 'Snapshot';
+        return `
+          <div class="snapshot-row">
+            <div class="snapshot-row-top">
+              <span class="snapshot-note" title="${escapeHtml(label)}">${escapeHtml(label)}</span>
+              <div class="snapshot-actions">
+                <button type="button" class="navigator-item-action-btn" data-snap-compare="${escapeHtml(snap.id)}" title="Compare &amp; restore">Diff</button>
+                <button type="button" class="navigator-item-action-btn" data-snap-delete="${escapeHtml(snap.id)}" title="Delete snapshot">✕</button>
+              </div>
+            </div>
+            <div class="snapshot-meta">${escapeHtml(when)} · ${words.toLocaleString('en-GB')} words</div>
+          </div>
+        `;
+      })
+      .join('');
+
+    this.snapshotsListEl.querySelectorAll('[data-snap-compare]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const snapId = btn.getAttribute('data-snap-compare');
+        const snap = this.activeSnapshots.find(s => s.id === snapId);
+        if (snap && this.onCompareSnapshot) this.onCompareSnapshot(snap);
+      });
+    });
+
+    this.snapshotsListEl.querySelectorAll('[data-snap-delete]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const snapId = btn.getAttribute('data-snap-delete');
+        const snap = this.activeSnapshots.find(s => s.id === snapId);
+        if (snap && this.onDeleteSnapshot) this.onDeleteSnapshot(snap);
+      });
+    });
   }
 
   renderItemStatsOnly() {

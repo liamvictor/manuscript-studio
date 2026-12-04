@@ -88,6 +88,7 @@ The editor offers both a rich-text **WYSIWYG** view and a **Raw Markdown** sourc
   * **Status:** Tag each page as *Draft*, *Outline*, *First Revision*, *Second Revision*, *Final*, or *Notes*. Non-default statuses show a coloured indicator dot in the Navigator and are stored cleanly in each file's YAML front matter when syncing to disk or GitHub.
   * **Synopsis / Beat Notes:** Keep a brief scene summary or editing notes alongside each page—automatically saved and synced in YAML front matter.
   * **Word-Count Goals:** Track progress against your **Manuscript Target** (saved per project) and your **Session Target** (with a one-click **Reset** button), plus a status breakdown across all Manuscript pages.
+  * **Local Snapshots & Diff History:** Capture labelled checkpoints of any page before a major rewrite (**📸 Save**), inspect line-by-line diffs against the live draft (**Diff**), and restore safely (automatically saving a backup of your current page first). Click **All Backups…** to browse all project snapshots, including automatic pre-pull backups.
 
 ---
 
@@ -128,7 +129,7 @@ Direct GitHub Sync lets you write on your computer, push a clean Git commit, and
 5. Click **🔍 Test Connection**, then **Save Settings**.
 
 #### Daily Multi-Device Workflow (PC ↔ Phone)
-* **Before you start writing on a device:** Open **☁️ GitHub Sync** and click **⬇️ Pull from GitHub** to fetch the latest version.
+* **Before you start writing on a device:** Open **☁️ GitHub Sync** and click **🔎 Preview Pull Diff** to inspect incoming line-by-line changes before pulling, or click **⬇️ Pull from GitHub** directly (modified local pages are automatically saved as safety snapshots before pulling).
 * **When you finish a session:** Open **☁️ GitHub Sync**, enter an optional commit message (e.g. *"Draft Chapter 3"*), and click **⬆️ Push to GitHub** (or tick **Auto-push** to push automatically 4 seconds after edits).
 * **Conflict Protection:** If you forgot to pull and another device has pushed newer commits, Manuscript Studio detects the newer commit SHA and warns you instead of silently overwriting remote work.
 * **Token Privacy:** Your token is stored only in that browser's local IndexedDB and is never written to GitHub or included in JSON backups.
@@ -192,6 +193,8 @@ When you are ready to share or publish your manuscript:
 1. Click **📑 Export** in the top navigation bar.
 2. Tick or untick chapters and scenes to select exactly what to include.
 3. Choose your export format:
+   * **Microsoft Word (`.docx`):** Standards-compliant Word document with styled headings, book typography, title page, clickable hyperlinks, blockquotes, lists, and chapter page breaks—generated 100% offline.
+   * **E-Book (`.epub`):** Standards-compliant EPUB 3 package (with EPUB 2 NCX fallback) ready for Apple Books, Calibre, Kobo, and Kindle Previewer—generated 100% offline.
    * **Print / PDF (`.pdf`):** Formatted print preview with chapter page breaks, book typography, and configurable margins.
    * **Markdown (`.md`):** Stitched single manuscript file with clean headings and scene breaks.
    * **Self-Contained HTML (`.html`):** Standalone styled webpage ready for sharing or browser reading.

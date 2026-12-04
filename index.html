@@ -21,7 +21,7 @@
         <div class="brand-badge" id="brand-logo-btn" title="Manuscript Studio">
           <img src="icon.svg" alt="Manuscript Logo" class="brand-icon" />
           <span class="brand-name-text">Manuscript</span>
-          <span class="app-version-badge" id="app-version-badge" title="Installed version">v1.5.0</span>
+          <span class="app-version-badge" id="app-version-badge" title="Installed version">v1.6.0</span>
         </div>
         <button class="project-selector-btn" id="project-selector-btn" title="Switch or manage projects">
           <span id="active-project-title">Example Manuscript</span>
@@ -65,7 +65,7 @@
           <span>📥</span>
           <span class="btn-label">Import</span>
         </button>
-        <button class="nav-btn primary" id="btn-compile-modal" title="Export manuscript to PDF, HTML, Markdown or Text">
+        <button class="nav-btn primary" id="btn-compile-modal" title="Export manuscript to Word (.docx), EPUB (.epub), PDF, HTML, Markdown or Text">
           <span>📑</span>
           <span class="btn-label">Export</span>
         </button>
@@ -335,6 +335,20 @@
             <div class="form-group" style="margin-bottom: 0;">
               <label>Manuscript Status Breakdown</label>
               <div class="inspector-status-breakdown" id="inspector-status-breakdown"></div>
+            </div>
+          </div>
+
+          <div class="inspector-card" id="inspector-snapshots-section">
+            <div class="inspector-card-title-row">
+              <strong>Snapshots</strong>
+              <button type="button" class="navigator-item-action-btn" id="btn-project-snapshots" title="View all snapshots &amp; pre-pull backups in this project">All Backups…</button>
+            </div>
+            <div class="snapshot-capture-row">
+              <input type="text" id="inspector-snapshot-note" class="form-control" placeholder="Optional label (e.g. Before rewrite)…" style="font-size: 0.8rem; padding: 5px 8px;" />
+              <button type="button" class="nav-btn" id="btn-take-snapshot" style="padding: 5px 9px; font-size: 0.78rem; white-space: nowrap;">📸 Save</button>
+            </div>
+            <div class="inspector-snapshots-list" id="inspector-snapshots-list">
+              <span class="inspector-muted">No snapshots for this page yet.</span>
             </div>
           </div>
         </div>
