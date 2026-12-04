@@ -109,6 +109,7 @@ function compilePlainText(title, author, totalWords, items, options) {
         const clean = item.content
           .replace(/#{1,6}\s+/g, '')
           .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '$1 ($2)')
+          .replace(/<\/?u>/gi, '')
           .replace(/\*\*(.*?)\*\*/g, '$1')
           .replace(/\*(.*?)\*/g, '$1')
           .replace(/~~(.*?)~~/g, '$1')

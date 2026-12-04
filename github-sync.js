@@ -13,7 +13,16 @@ import {
   getGitHubConfig,
   saveGitHubConfig
 } from './db.js';
-import { slugify } from './fs-sync.js';
+import {
+  slugify,
+  padIndex,
+  prettifySegmentTitle,
+  formatFrontMatter,
+  parseFrontMatter,
+  buildProjectManifest
+} from './sync-format.js';
+
+export { formatFrontMatter, parseFrontMatter, prettifySegmentTitle };
 
 const GITHUB_API = 'https://api.github.com';
 
@@ -45,48 +54,6 @@ export function normaliseBasePath(raw = '') {
     .replace(/^\/+|\/+$/g, '');
 }
 
-function padIndex(index) {
-  const num = index + 1;
-  return num < 10 ? `0${num}` : `${num}`;
-}
-
-export function formatFrontMatter(item) {
-  let out = '';
-  if (item.title || item.synopsis || item.status) {
-    out += `---\n`;
-    if (item.title) out += `title: "${String(item.title).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"\n`;
-    if (item.status) out += `status: "${String(item.status).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"\n`;
-    if (item.synopsis) out += `synopsis: "${String(item.synopsis).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"\n`;
-    out += `---\n\n`;
-  }
-  out += (item.content || '');
-  return out;
-}
-
-export function parseFrontMatter(rawText = '', fallbackTitle = 'Untitled') {
-  let content = rawText;
-  let title = fallbackTitle;
-  let synopsis = '';
-  let status = 'Draft';
-
-  const fmMatch = rawText.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
-  if (fmMatch) {
-    content = fmMatch[2].replace(/^\r?\n/, '').trim();
-    const unescapeQuoted = (s) => s.replace(/\\"/g, '"').replace(/\\\\/g, '\\');
-    const fmLines = fmMatch[1].split(/\r?\n/);
-    for (const line of fmLines) {
-      const tMatch = line.match(/^title:\s*"(.*)"\s*$/);
-      if (tMatch) title = unescapeQuoted(tMatch[1]);
-      const sMatch = line.match(/^status:\s*"(.*)"\s*$/);
-      if (sMatch) status = unescapeQuoted(sMatch[1]);
-      const synMatch = line.match(/^synopsis:\s*"(.*)"\s*$/);
-      if (synMatch) synopsis = unescapeQuoted(synMatch[1]);
-    }
-  }
-
-  return { title, status, synopsis, content };
-}
-
 function joinPath(basePath, relPath) {
   const cleanBase = normaliseBasePath(basePath);
   return cleanBase ? `${cleanBase}/${relPath}` : relPath;
@@ -98,7 +65,6 @@ function joinPath(basePath, relPath) {
  */
 export function buildProjectFileMap(project, items, basePath = '') {
   const files = new Map();
-  const folderTitles = {};
 
   function walkBranch(branchItems, parentId, dirPrefix) {
     const children = branchItems
@@ -112,7 +78,6 @@ export function buildProjectFileMap(project, items, basePath = '') {
 
       if (item.type === 'folder') {
         const folderRelPath = `${dirPrefix}/${prefix}-${slug}`;
-        folderTitles[folderRelPath] = item.title;
         walkBranch(branchItems, item.id, folderRelPath);
       } else {
         const fileRelPath = `${dirPrefix}/${prefix}-${slug}.md`;
@@ -127,13 +92,7 @@ export function buildProjectFileMap(project, items, basePath = '') {
   walkBranch(manuscriptItems, null, 'Manuscript');
   walkBranch(referenceItems, null, 'Reference');
 
-  const manifest = {
-    formatVersion: 1,
-    title: project.title || 'Untitled Project',
-    author: project.author || 'Author',
-    settings: project.settings || {},
-    folders: folderTitles
-  };
+  const manifest = buildProjectManifest(project, items, { includeProjectId: false });
 
   files.set(joinPath(basePath, 'manuscript.json'), JSON.stringify(manifest, null, 2) + '\n');
 
@@ -156,15 +115,6 @@ export function isManagedRepoPath(repoPath, basePath = '') {
     rel.startsWith('Manuscript/') ||
     rel.startsWith('Reference/')
   );
-}
-
-export function prettifySegmentTitle(segment = '') {
-  return segment
-    .replace(/^\d+-/, '')
-    .replace(/\.md$/i, '')
-    .replace(/[-_]/g, ' ')
-    .replace(/\b\w/g, c => c.toUpperCase())
-    .trim() || 'Untitled';
 }
 
 /**

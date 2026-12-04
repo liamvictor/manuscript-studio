@@ -15,10 +15,13 @@
     <!-- Top Navigation Bar -->
     <header id="top-bar">
       <div class="top-bar-left">
+        <button class="icon-btn sidebar-toggle-btn" id="btn-toggle-sidebar" title="Toggle Navigator sidebar (Ctrl+Shift+B)" aria-label="Toggle Navigator sidebar">
+          <span>☰</span>
+        </button>
         <div class="brand-badge" id="brand-logo-btn" title="Manuscript Studio">
           <img src="icon.svg" alt="Manuscript Logo" class="brand-icon" />
-          <span>Manuscript</span>
-          <span class="app-version-badge" id="app-version-badge" title="Installed version">v1.3.3</span>
+          <span class="brand-name-text">Manuscript</span>
+          <span class="app-version-badge" id="app-version-badge" title="Installed version">v1.5.0</span>
         </div>
         <button class="project-selector-btn" id="project-selector-btn" title="Switch or manage projects">
           <span id="active-project-title">Example Manuscript</span>
@@ -31,28 +34,40 @@
           <span>◫</span>
           <span class="btn-label">Split Screen</span>
         </button>
+        <button class="nav-btn" id="btn-find-replace" title="Find &amp; Replace (Ctrl+F / Ctrl+Shift+H)">
+          <span>🔍</span>
+          <span class="btn-label">Find</span>
+        </button>
+        <button class="nav-btn" id="btn-focus-mode" title="Distraction-Free Focus Mode (Ctrl+Shift+F)">
+          <span>✦</span>
+          <span class="btn-label">Focus</span>
+        </button>
         <button class="nav-btn" id="btn-github-sync" title="Sync directly with a GitHub repository (works on PC and phone)">
           <span>☁️</span>
-          <span id="github-sync-btn-label">GitHub Sync</span>
+          <span class="btn-label" id="github-sync-btn-label">GitHub Sync</span>
         </button>
         <button class="nav-btn" id="btn-link-folder" title="Link to local directory for clean Git synchronisation">
           <span>📁</span>
-          <span id="sync-btn-label">Link Local Folder</span>
+          <span class="btn-label" id="sync-btn-label">Link Local Folder</span>
         </button>
       </div>
 
       <div class="top-bar-right">
+        <button class="nav-btn" id="btn-toggle-inspector" title="Toggle Document Inspector &amp; Word-Count Goals (Ctrl+Shift+I)">
+          <span>ⓘ</span>
+          <span class="btn-label">Inspector</span>
+        </button>
         <button class="nav-btn" id="btn-typography-modal" title="Change interface and editor fonts & sizes (Aa)">
           <span style="font-weight: 700; background: var(--bg-tertiary); padding: 1px 5px; border-radius: 4px;">Aa</span>
-          <span>Fonts & Appearance</span>
+          <span class="btn-label">Fonts & Appearance</span>
         </button>
         <button class="nav-btn" id="btn-import-modal" title="Import Markdown, Plain Text, or Scrivener projects">
           <span>📥</span>
-          <span>Import</span>
+          <span class="btn-label">Import</span>
         </button>
         <button class="nav-btn primary" id="btn-compile-modal" title="Export manuscript to PDF, HTML, Markdown or Text">
           <span>📑</span>
-          <span>Export</span>
+          <span class="btn-label">Export</span>
         </button>
         <button class="icon-btn" id="btn-theme-toggle" title="Toggle Light / Dark theme">
           <span id="theme-icon">🌙</span>
@@ -65,6 +80,7 @@
 
     <!-- Main Workspace Frame -->
     <main id="main-frame">
+      <div id="sidebar-backdrop" class="sidebar-backdrop" aria-hidden="true"></div>
       <!-- Navigator Sidebar -->
       <aside id="navigator-sidebar">
         <div class="navigator-header">
@@ -146,8 +162,32 @@
         </div>
       </aside>
 
-      <!-- Central Editor Workspace (Supports Split-Screen) -->
+      <!-- Central Editor Workspace (Supports Find Bar & Split-Screen) -->
       <section id="workspace-area">
+        <!-- In-Page Find & Replace Bar -->
+        <div id="find-replace-bar" class="find-replace-bar" style="display: none;" role="search" aria-label="Find and replace">
+          <div class="find-bar-row">
+            <button type="button" class="find-mini-btn" id="btn-toggle-replace-row" title="Show or hide Replace controls">▸</button>
+            <input type="text" id="find-input" class="find-input" placeholder="Find in active view…" aria-label="Find text" />
+            <button type="button" class="find-opt-btn" id="find-opt-case" aria-pressed="false" title="Match case">Aa</button>
+            <button type="button" class="find-opt-btn" id="find-opt-word" aria-pressed="false" title="Match whole word">ab</button>
+            <button type="button" class="find-opt-btn" id="find-opt-regex" aria-pressed="false" title="Use regular expression">.*</button>
+            <span id="find-match-count" class="find-match-count">0 matches</span>
+            <span id="find-error-msg" class="find-error-msg" style="display: none;"></span>
+            <button type="button" class="find-mini-btn" id="find-prev-btn" title="Previous match (Shift+Enter)">↑</button>
+            <button type="button" class="find-mini-btn" id="find-next-btn" title="Next match (Enter)">↓</button>
+            <button type="button" class="find-action-btn" id="find-project-wide-btn" title="Search and replace across the whole project (Ctrl+Shift+H)">Project-Wide…</button>
+            <button type="button" class="find-mini-btn" id="find-close-btn" title="Close Find bar (Esc)">✕</button>
+          </div>
+          <div class="find-bar-row" id="find-replace-row" style="display: none;">
+            <span class="find-row-spacer"></span>
+            <input type="text" id="replace-input" class="find-input" placeholder="Replace with…" aria-label="Replacement text" />
+            <button type="button" class="find-action-btn" id="find-replace-one-btn" title="Replace current match">Replace</button>
+            <button type="button" class="find-action-btn" id="find-replace-all-btn" title="Replace all matches in this view">Replace All</button>
+          </div>
+        </div>
+
+        <div id="panes-row" class="panes-row">
         <!-- Primary Left Pane -->
         <div class="editor-pane" id="pane-primary">
           <div class="pane-header">
@@ -232,8 +272,79 @@
             </div>
           </div>
         </div>
+        </div>
       </section>
+
+      <!-- Document Inspector & Word-Count Goals Sidebar -->
+      <aside id="inspector-sidebar" class="collapsed" aria-label="Document Inspector and Word-Count Goals">
+        <div class="inspector-header">
+          <span class="navigator-heading">Inspector &amp; Goals</span>
+          <button type="button" class="icon-btn" id="btn-close-inspector" title="Close Inspector">✕</button>
+        </div>
+        <div class="inspector-scroll">
+          <div class="inspector-card" id="inspector-item-section">
+            <div class="inspector-card-title-row">
+              <strong id="inspector-item-title">No page selected</strong>
+              <span class="pane-badge" id="inspector-item-type">—</span>
+            </div>
+            <div id="inspector-readonly-hint" class="inspector-readonly-hint" style="display: none;"></div>
+            <div class="form-group" style="margin-bottom: 12px;">
+              <label for="inspector-status-select">Status</label>
+              <select id="inspector-status-select" class="form-control">
+                <option value="Draft">Draft</option>
+                <option value="Outline">Outline</option>
+                <option value="First Revision">First Revision</option>
+                <option value="Second Revision">Second Revision</option>
+                <option value="Final">Final</option>
+                <option value="Notes">Notes</option>
+              </select>
+            </div>
+            <div class="form-group" style="margin-bottom: 12px;">
+              <label for="inspector-synopsis-input">Synopsis / Beat Notes</label>
+              <textarea id="inspector-synopsis-input" class="form-control inspector-synopsis-textarea" rows="4" placeholder="Brief summary, beat notes, or reminders for this page…"></textarea>
+              <div class="form-help">Saved cleanly in YAML front matter when syncing to disk or GitHub.</div>
+            </div>
+            <div class="inspector-stats-grid" id="inspector-item-stats"></div>
+          </div>
+
+          <div class="inspector-card">
+            <div class="inspector-card-title-row">
+              <strong>Word-Count Goals</strong>
+            </div>
+            <div class="form-group" style="margin-bottom: 12px;">
+              <label for="inspector-target-words">Manuscript Target (words)</label>
+              <input type="number" id="inspector-target-words" class="form-control" min="0" step="1000" value="50000" />
+              <div class="goal-progress-track">
+                <div class="goal-progress-fill" id="inspector-target-bar-fill" style="width: 0%;"></div>
+              </div>
+              <div class="form-help" id="inspector-target-summary">0 / 50,000 words</div>
+            </div>
+
+            <div class="form-group" style="margin-bottom: 12px;">
+              <div class="inspector-label-row">
+                <label for="inspector-session-target" style="margin-bottom: 0;">Session Target (words)</label>
+                <button type="button" class="navigator-item-action-btn" id="btn-reset-session-goal" title="Reset session word count to zero">Reset</button>
+              </div>
+              <input type="number" id="inspector-session-target" class="form-control" min="0" step="100" value="1000" />
+              <div class="goal-progress-track">
+                <div class="goal-progress-fill session-fill" id="inspector-session-bar-fill" style="width: 0%;"></div>
+              </div>
+              <div class="form-help" id="inspector-session-summary">+0 words this session</div>
+            </div>
+
+            <div class="form-group" style="margin-bottom: 0;">
+              <label>Manuscript Status Breakdown</label>
+              <div class="inspector-status-breakdown" id="inspector-status-breakdown"></div>
+            </div>
+          </div>
+        </div>
+      </aside>
     </main>
+
+    <!-- Floating Exit Focus Mode Pill -->
+    <button type="button" id="btn-exit-focus" class="exit-focus-pill" title="Exit Focus Mode (Esc or Ctrl+Shift+F)">
+      Exit Focus · Esc
+    </button>
 
     <!-- Bottom Status Bar -->
     <footer id="status-bar">
@@ -243,7 +354,8 @@
         <span>Manuscript: <strong id="stat-manuscript-total">0 words</strong></span>
         <span>Est. Reading Time: <strong id="stat-reading-time">0 min</strong></span>
       </div>
-      <div class="status-group">
+      <div class="status-group status-group-right">
+        <span id="goal-status-indicator" class="status-badge" style="cursor: pointer;" title="Click to view Word-Count Goals &amp; Inspector">Goal: 0%</span>
         <span id="save-status-indicator" class="status-badge saved">All changes saved</span>
         <span id="github-status-indicator" class="status-badge" style="cursor: pointer;" title="Click to manage Direct GitHub Sync">GitHub: Off</span>
         <span id="sync-status-indicator" class="status-badge" style="cursor: pointer;" title="Click to view folder sync status">Folder: Unlinked</span>

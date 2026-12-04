@@ -6,14 +6,38 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import {
   markdownToHtml,
+  htmlToMarkdown,
   calculateWordCount,
   calculateStats,
   sanitizeUrl,
   normaliseInputUrl,
   renderDocMarkdown,
   splitMarkdownIntoGuideSections,
-  applyMarkdownCommand
+  applyMarkdownCommand,
+  stripUnsafeHtmlForPaste,
+  normalisePastedPlainText,
+  buildCleanPasteHtml
 } from './editor.js';
+import {
+  buildSearchRegex,
+  findMatchesInText,
+  replaceAllInText,
+  replaceMatchAtIndex,
+  searchProjectItems,
+  renderHighlightedSnippetHtml
+} from './find-replace.js';
+import {
+  DOCUMENT_STATUSES,
+  getStatusMeta,
+  calculateGoalProgress,
+  calculateSessionProgress,
+  summariseProjectStatuses
+} from './inspector.js';
+import {
+  formatFrontMatter as sharedFormatFrontMatter,
+  parseFrontMatter as sharedParseFrontMatter,
+  buildProjectManifest
+} from './sync-format.js';
 import { rtfToMarkdown, parseMarkdownToTree, parseManuscriptFolderFiles, importProjectFromJson } from './importer.js';
 import {
   slugify,
@@ -530,4 +554,206 @@ const noH2Fallback = splitMarkdownIntoGuideSections('# Only Title\n\nJust a para
 assert.strictEqual(noH2Fallback.sections.length, 1, 'Docs without ## headings should fall back to one section');
 
 console.log('✓ Bundled Markdown documentation & guide section splitter tests passed');
+
+// 10. Underline round-trip, XSS safety, and rich-text paste sanitisation tests
+const ulRendered = markdownToHtml('Normal <u>underlined</u>, `<u>code</u>`, and <u onclick="alert(1)">unsafe</u>.');
+assert(ulRendered.includes('<u>underlined</u>'), 'Safe <u> underline tag should render as <u>');
+assert(ulRendered.includes('<code>&lt;u&gt;code&lt;/u&gt;</code>'), '<u> inside inline code must stay literal');
+assert(!ulRendered.includes('<u onclick='), '<u> with attributes must stay escaped to prevent XSS');
+assert.strictEqual(calculateWordCount('<u>underlined</u> re<u>do</u>'), 2, 'Inline HTML tags should not split words');
+
+const compiledPlainUnderline = compileManuscript({
+  project: mockProject,
+  selectedItems: [{ id: 'u1', title: 'S1', type: 'document', depth: 1, content: 'A <u>crucial</u> clue.' }],
+  format: 'text'
+});
+assert(compiledPlainUnderline.includes('A crucial clue.'), 'Plain text export should strip <u> tags');
+
+// Lightweight DOM node mock to test htmlToMarkdown in Node
+globalThis.Node = { TEXT_NODE: 3, ELEMENT_NODE: 1 };
+const mockEl = (tag, attrs = {}, children = []) => ({
+  nodeType: 1,
+  tagName: tag.toUpperCase(),
+  childNodes: children,
+  children: children.filter(c => c.nodeType === 1),
+  getAttribute: (k) => attrs[k] || null
+});
+const mockText = (textContent) => ({ nodeType: 3, textContent });
+
+const mockCanvas = mockEl('div', {}, [
+  mockEl('p', {}, [
+    mockText('Hello '),
+    mockEl('u', {}, [mockText('world')]),
+    mockText(' and '),
+    mockEl('span', { style: 'font-weight: 700; text-decoration: underline;' }, [mockText('styled')])
+  ])
+]);
+const roundTrippedMd = htmlToMarkdown(mockCanvas);
+assert(roundTrippedMd.includes('<u>world</u>'), 'htmlToMarkdown must preserve <u> tags');
+assert(roundTrippedMd.includes('<u>**styled**</u>'), 'htmlToMarkdown should preserve bold/underline from pasted span styles');
+
+const dirtyPaste = '<!-- comment --><script>alert(1)</script><style>.x{color:red}</style><p style="font-family:Calibri">Clean text</p>';
+const strippedPaste = stripUnsafeHtmlForPaste(dirtyPaste);
+assert(!strippedPaste.includes('alert(1)'), 'Scripts must be stripped from pasted HTML');
+assert(!strippedPaste.includes('.x{color:red}'), 'Styles must be stripped from pasted HTML');
+assert(strippedPaste.includes('Clean text'), 'Content text must be kept');
+assert.strictEqual(normalisePastedPlainText('One\r\n\r\n\r\nTwo\u00A0three'), 'One\n\nTwo three');
+assert.strictEqual(buildCleanPasteHtml('inline **bold** word'), 'inline <strong>bold</strong> word');
+assert(buildCleanPasteHtml('Line one\n\nLine two').includes('<p>Line one</p>'));
+console.log('✓ Underline round-trip and rich-text paste sanitisation tests passed');
+
+// 11. Shared sync-format.js multi-line front matter & manifest parity tests
+const multiLineItem = {
+  title: 'Scene "Two" \\ Return',
+  status: 'First Revision',
+  synopsis: 'Line one of synopsis.\nLine two with "quotes" and \\ slash.',
+  content: 'Body paragraph.'
+};
+const fmShared = sharedFormatFrontMatter(multiLineItem);
+assert.strictEqual(fmShared, formatDiskFrontMatter(multiLineItem), 'Disk and shared front matter must be identical');
+assert.strictEqual(fmShared, formatFrontMatter(multiLineItem), 'GitHub and shared front matter must be identical');
+const parsedShared = sharedParseFrontMatter(fmShared, 'Fallback');
+assert.strictEqual(parsedShared.title, multiLineItem.title);
+assert.strictEqual(parsedShared.status, 'First Revision');
+assert.strictEqual(parsedShared.synopsis, multiLineItem.synopsis, 'Multi-line synopsis with escapes must round-trip cleanly');
+assert.strictEqual(parsedShared.content, 'Body paragraph.');
+const builtManifest = buildProjectManifest(ghProject, ghItems, { includeProjectId: true });
+assert.strictEqual(builtManifest.projectId, 'p1');
+assert.strictEqual(builtManifest.folders['Manuscript/01-chapter-1-dawn'], 'Chapter 1: Dawn');
+console.log('✓ Shared sync-format.js parity and multi-line front matter tests passed');
+
+// 12. Find & Replace engine tests (find-replace.js)
+const sampleProse = 'The cat sat on the caterpillar mat.\nA CAT watched from the wall.\nPrice: $100.';
+const ciHits = findMatchesInText(sampleProse, 'cat', { caseSensitive: false });
+assert.strictEqual(ciHits.matches.length, 3, 'Case-insensitive search should match cat, caterpillar, and CAT');
+
+const csWholeHits = findMatchesInText(sampleProse, 'cat', { caseSensitive: true, wholeWord: true });
+assert.strictEqual(csWholeHits.matches.length, 1, 'Case-sensitive whole-word search should only match lowercase whole "cat"');
+assert.strictEqual(csWholeHits.matches[0].lineNumber, 1);
+
+const badRegex = buildSearchRegex('[unclosed', { useRegex: true });
+assert(badRegex.error && !badRegex.regex, 'Invalid regex must return an error without throwing');
+
+const zeroLenRes = findMatchesInText('abc', 'a*', { useRegex: true });
+assert.strictEqual(zeroLenRes.error, null, 'Zero-length regex matches must terminate safely');
+assert.strictEqual(zeroLenRes.matches.length, 1);
+
+const literalRep = replaceAllInText('Cost is $100 and $100.', '$100', '$200 ($&)', { useRegex: false });
+assert.strictEqual(literalRep.count, 2);
+assert.strictEqual(literalRep.text, 'Cost is $200 ($&) and $200 ($&).', 'Literal replace must not interpret regex $ tokens');
+
+const regexRep = replaceAllInText('Alice Smith; Bob Jones', '(\\w+) (\\w+)', '$2, $1', { useRegex: true });
+assert.strictEqual(regexRep.count, 2);
+assert.strictEqual(regexRep.text, 'Smith, Alice; Jones, Bob');
+
+assert.strictEqual(replaceMatchAtIndex('Hello world', 6, 5, 'London'), 'Hello London');
+
+const projSearchItems = [
+  { id: 'c1', parent_id: null, root_type: 'manuscript', type: 'folder', title: 'Chapter 1', sort_order: 0 },
+  { id: 'p1', parent_id: 'c1', root_type: 'manuscript', type: 'document', title: 'Opening', content: 'Julian met Mara at St. Jude.', sort_order: 0 },
+  { id: 'r1', parent_id: null, root_type: 'reference', type: 'document', title: 'Characters', content: 'Julian: archivist.\nJulian carries a lantern.', sort_order: 0 },
+  { id: 't1', parent_id: null, root_type: 'rubbish', type: 'document', title: 'Cut Scene', content: 'Julian deleted scene.', sort_order: 0 }
+];
+const projHits = searchProjectItems(projSearchItems, 'Julian', { includeManuscript: true, includeReference: true });
+assert.strictEqual(projHits.matchedDocuments, 2, 'Rubbish items must be excluded from project-wide search');
+assert.strictEqual(projHits.totalMatches, 3);
+assert.strictEqual(projHits.results[0].pathLabel, 'Manuscript / Chapter 1');
+assert.strictEqual(projHits.results[1].pathLabel, 'Reference');
+
+const highlightedSnippet = renderHighlightedSnippetHtml({
+  snippet: 'Use <b>Julian</b> now',
+  snippetMatchStart: 7,
+  snippetMatchEnd: 13
+});
+assert(highlightedSnippet.includes('&lt;b&gt;<mark class="find-snippet-hit">Julian</mark>&lt;/b&gt;'), 'Snippet renderer must escape HTML safely');
+console.log('✓ Find & Replace engine tests passed');
+
+// 13. Document Inspector & Word-Count Goals tests (inspector.js)
+assert(DOCUMENT_STATUSES.length >= 6);
+assert.strictEqual(getStatusMeta('First Revision').tone, 'revision');
+assert.strictEqual(getStatusMeta('Beta Ready').tone, 'custom');
+
+const g1 = calculateGoalProgress(12500, 50000);
+assert.strictEqual(g1.percent, 25);
+assert.strictEqual(g1.remaining, 37500);
+assert.strictEqual(g1.isComplete, false);
+
+const gDone = calculateGoalProgress(55000, 50000);
+assert.strictEqual(gDone.percent, 100);
+assert.strictEqual(gDone.rawPercent, 110);
+assert.strictEqual(gDone.remaining, 0);
+assert.strictEqual(gDone.isComplete, true);
+
+const gZero = calculateGoalProgress(1000, 0);
+assert.strictEqual(gZero.percent, 0);
+assert.strictEqual(gZero.isComplete, false);
+
+const sess = calculateSessionProgress(10750, 10000, 1000);
+assert.strictEqual(sess.delta, 750);
+assert.strictEqual(sess.percent, 75);
+assert.strictEqual(sess.isComplete, false);
+
+const statusSummary = summariseProjectStatuses([
+  { id: '1', root_type: 'manuscript', type: 'document', status: 'Draft' },
+  { id: '2', root_type: 'manuscript', type: 'document', status: 'Final' },
+  { id: '3', root_type: 'manuscript', type: 'document', status: 'Final' },
+  { id: '4', root_type: 'manuscript', type: 'folder', status: 'Draft' },
+  { id: '5', root_type: 'reference', type: 'document', status: 'Notes' },
+  { id: '6', root_type: 'rubbish', type: 'document', status: 'Draft' }
+]);
+assert.strictEqual(statusSummary.totalDocuments, 3);
+assert.strictEqual(statusSummary.breakdown.find(b => b.label === 'Final').count, 2);
+assert.strictEqual(statusSummary.breakdown.find(b => b.label === 'Draft').count, 1);
+console.log('✓ Document Inspector and Word-Count Goals tests passed');
+
+// 14. PWA cache, HTML wiring, and version consistency integrity checks
+const swSrc = fs.readFileSync(new URL('./sw.js', import.meta.url), 'utf8');
+for (const mod of ['app.js', 'db.js', 'editor.js', 'sync-format.js', 'fs-sync.js', 'github-sync.js', 'importer.js', 'compiler.js', 'find-replace.js', 'inspector.js']) {
+  assert(swSrc.includes(`./${mod}`), `Service Worker sw.js must cache ./${mod}`);
+}
+const indexHtml = fs.readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+for (const reqId of [
+  'btn-toggle-sidebar',
+  'sidebar-backdrop',
+  'btn-find-replace',
+  'find-replace-bar',
+  'btn-focus-mode',
+  'btn-exit-focus',
+  'btn-toggle-inspector',
+  'inspector-sidebar',
+  'goal-status-indicator'
+]) {
+  assert(indexHtml.includes(`id="${reqId}"`), `index.html missing required element id="${reqId}"`);
+}
+const appSrc = fs.readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+const appVerMatch = appSrc.match(/export const APP_VERSION = '([^']+)'/);
+assert(appVerMatch, 'APP_VERSION missing in app.js');
+assert(indexHtml.includes(`>v${appVerMatch[1]}<`), `index.html version badge must match APP_VERSION (${appVerMatch[1]})`);
+
+// 15. Split-screen secondary item selection & document split-open wiring checks
+assert(appSrc.includes("splitOpenBtn.title = 'Open in Split Screen (Right Pane)'"), 'Navigator documents/folders must provide a Split Screen button');
+assert(appSrc.includes('bindPaneActivation(paneSecondary'), 'Whole secondary pane must activate on click/focus (including read-only Guides)');
+
+// Load pickDefaultSecondaryItem via minimal browser globals
+globalThis.localStorage = { getItem: () => null, setItem: () => {} };
+globalThis.window = { addEventListener: () => {}, innerWidth: 1280, innerHeight: 800 };
+globalThis.document = { addEventListener: () => {}, documentElement: { setAttribute: () => {}, style: { setProperty: () => {} } } };
+Object.defineProperty(globalThis, 'navigator', { value: { platform: 'Linux' }, configurable: true });
+const { pickDefaultSecondaryItem } = await import('./app.js');
+
+const splitTestItems = [
+  { id: 'f1', root_type: 'manuscript', type: 'folder', title: 'Ch 1' },
+  { id: 'd1', root_type: 'manuscript', type: 'document', title: 'Scene 1' },
+  { id: 'd2', root_type: 'manuscript', type: 'document', title: 'Scene 2' },
+  { id: 'r1', root_type: 'reference', type: 'document', title: 'Outline' },
+  { id: 'x1', root_type: 'rubbish', type: 'document', title: 'Deleted' }
+];
+assert.strictEqual(pickDefaultSecondaryItem(splitTestItems, 'd1').id, 'r1', 'Should prefer Reference doc distinct from primary');
+assert.strictEqual(pickDefaultSecondaryItem(splitTestItems, 'r1').id, 'd1', 'Should pick a Manuscript doc when primary is already the Reference doc');
+assert.strictEqual(
+  pickDefaultSecondaryItem(splitTestItems.filter(i => i.root_type !== 'reference'), 'd1').id,
+  'd2',
+  'Should pick second Manuscript doc rather than folder or rubbish'
+);
+console.log('✓ PWA cache, HTML wiring, split-screen targeting, and version checks passed');
 console.log('--- ALL UNIT TESTS COMPLETED SUCCESSFULLY ---');

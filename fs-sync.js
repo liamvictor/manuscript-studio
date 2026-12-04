@@ -14,23 +14,19 @@ import {
   deleteItemPermanently,
   updateProject
 } from './db.js';
+import {
+  slugify,
+  padIndex,
+  prettifySegmentTitle,
+  formatFrontMatter,
+  parseFrontMatter,
+  buildProjectManifest
+} from './sync-format.js';
+
+export { slugify, prettifySegmentTitle };
 
 export function isFileSystemAccessSupported() {
   return typeof window.showDirectoryPicker === 'function';
-}
-
-/**
- * Clean slugify for folder and file names
- */
-export function slugify(text = '') {
-  return text
-    .toString()
-    .toLowerCase()
-    .trim()
-    .replace(/['’]/g, '') // remove apostrophes
-    .replace(/[^a-z0-9]+/g, '-') // replace non-alphanumeric with hyphens
-    .replace(/^-+|-+$/g, '') // trim hyphens
-    || 'untitled';
 }
 
 /**
@@ -52,89 +48,14 @@ export function sanitiseFolderName(raw = '', fallback = 'untitled-project') {
   return cleaned;
 }
 
-function padIndex(index) {
-  const num = index + 1;
-  return num < 10 ? `0${num}` : `${num}`;
-}
-
-export function prettifySegmentTitle(segment = '') {
-  return segment
-    .replace(/^\d+-/, '')
-    .replace(/\.md$/i, '')
-    .replace(/[-_]/g, ' ')
-    .replace(/\b\w/g, c => c.toUpperCase())
-    .trim() || 'Untitled';
-}
-
-export function formatDiskFrontMatter(item) {
-  let out = '';
-  if (item.title || item.synopsis || item.status) {
-    out += `---\n`;
-    if (item.title) out += `title: "${String(item.title).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"\n`;
-    if (item.status) out += `status: "${String(item.status).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"\n`;
-    if (item.synopsis) out += `synopsis: "${String(item.synopsis).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"\n`;
-    out += `---\n\n`;
-  }
-  out += (item.content || '');
-  return out;
-}
-
-export function parseDiskFrontMatter(rawText = '', fallbackTitle = 'Untitled') {
-  let content = rawText;
-  let title = fallbackTitle;
-  let synopsis = '';
-  let status = 'Draft';
-
-  const fmMatch = rawText.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
-  if (fmMatch) {
-    content = fmMatch[2].replace(/^\r?\n/, '').trim();
-    const unescapeQuoted = (s) => s.replace(/\\"/g, '"').replace(/\\\\/g, '\\');
-    const fmLines = fmMatch[1].split(/\r?\n/);
-    for (const line of fmLines) {
-      const tMatch = line.match(/^title:\s*"(.*)"\s*$/);
-      if (tMatch) title = unescapeQuoted(tMatch[1]);
-      const sMatch = line.match(/^status:\s*"(.*)"\s*$/);
-      if (sMatch) status = unescapeQuoted(sMatch[1]);
-      const synMatch = line.match(/^synopsis:\s*"(.*)"\s*$/);
-      if (synMatch) synopsis = unescapeQuoted(synMatch[1]);
-    }
-  }
-
-  return { title, status, synopsis, content };
-}
+export const formatDiskFrontMatter = formatFrontMatter;
+export const parseDiskFrontMatter = parseFrontMatter;
 
 /**
  * Build a manuscript.json manifest object matching Direct GitHub Sync format
  */
 export function buildDiskManifest(project, items) {
-  const folderTitles = {};
-
-  function collectBranch(branchItems, parentId, dirPrefix) {
-    const children = branchItems
-      .filter(i => i.parent_id === parentId)
-      .sort((a, b) => a.sort_order - b.sort_order);
-
-    for (let idx = 0; idx < children.length; idx++) {
-      const item = children[idx];
-      if (item.type === 'folder') {
-        const folderRelPath = `${dirPrefix}/${padIndex(idx)}-${slugify(item.title)}`;
-        folderTitles[folderRelPath] = item.title;
-        collectBranch(branchItems, item.id, folderRelPath);
-      }
-    }
-  }
-
-  collectBranch(items.filter(i => i.root_type === 'manuscript'), null, 'Manuscript');
-  collectBranch(items.filter(i => i.root_type === 'reference'), null, 'Reference');
-
-  return {
-    formatVersion: 1,
-    projectId: project.id || null,
-    title: project.title || 'Untitled Project',
-    author: project.author || 'Author',
-    settings: project.settings || {},
-    folders: folderTitles
-  };
+  return buildProjectManifest(project, items, { includeProjectId: true });
 }
 
 /**

@@ -25,11 +25,13 @@ A fast, lightweight, personal writing studio designed for long-form manuscripts,
    * **Desktop Local Folder Sync (File System Access API):** Mirrors your Navigator into clean numbered Markdown (`.md`) subdirectories with a `manuscript.json` manifest (e.g. `Manuscript/01-chapter-one/01-opening-page.md`) for local Git or cloud-drive folders, and safely offers to pull when linking an existing folder.
    * **Folder Import & Manual Backup:** Import any local Manuscript Studio folder in any desktop browser via **📥 Import**, or export/restore one-click JSON project backups.
 
-4. **Writing & Editing**
-   * Distraction-free WYSIWYG editor saving clean Markdown under the hood.
+4. **Writing, Revision & Focus Tools**
+   * Distraction-free WYSIWYG and Raw Markdown editor (`Ctrl+Shift+M`) saving clean Markdown under the hood, with automatic link handling and rich-text paste sanitisation.
    * **Continuous View:** Click any chapter or the Manuscript root to read and edit across page boundaries in a continuous vertical stack.
    * **Split-Screen Workspace:** Open two independent panes side-by-side (e.g. drafting a page while referencing your outline or Reference notes).
-   * Live word counts for active scene, selected chapter, and the full manuscript.
+   * **Focus Mode & Responsive Mobile Drawer:** Collapse the Navigator on desktop (`Ctrl+Shift+B`), enter distraction-free Focus Mode (`Ctrl+Shift+F`), or write comfortably on phones with a slide-out Navigator drawer and touch-friendly item reordering.
+   * **Find & Replace:** In-page (`Ctrl+F` / `Ctrl+H`) and project-wide (`Ctrl+Shift+H`) search and replace with case, whole-word, and regex options.
+   * **Document Inspector & Word-Count Goals:** Manage per-page Status and Synopsis (synced via YAML front matter), track live word counts for the active page, selected section, manuscript target, and writing session.
 
 5. **Multi-Format Export**
    * Select whole manuscript or specific chapters/scenes.

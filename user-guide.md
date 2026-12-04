@@ -39,10 +39,12 @@ Each project is structured into three primary root sections, plus a built-in **G
 * **Restore (↩):** Restores an item from Rubbish back to its previous position.
 * **Empty Rubbish:** Permanently purges all items currently in the Rubbish root.
 
-### Drag-and-Drop Reordering
-* Drag any item up or down to reorder chapters and scenes.
+### Drag-and-Drop & Touch Reordering
+* Drag any item up or down to reorder chapters and scenes on desktop.
 * Hover over the middle of a folder to nest items inside it.
 * Drop indicators appear above, below, or around folders to provide clear visual feedback before dropping.
+* On phones, tablets, or whenever you prefer keyboard/click controls, use the **↑** and **↓** buttons on the selected item in the Navigator to reorder pages and folders cleanly.
+* Click **☰** in the top-left corner (or press `Ctrl+Shift+B`) to collapse the Navigator sidebar on desktop or slide open the Navigator drawer on mobile.
 
 ---
 
@@ -69,8 +71,23 @@ The editor offers both a rich-text **WYSIWYG** view and a **Raw Markdown** sourc
 * Click the **◫ Split Screen** button in the top navigation bar (or press `Ctrl+\`).
 * The central workspace divides into two independent side-by-side panes:
   * **Primary (Left):** Draft your scene.
-  * **Secondary (Right):** Open an earlier chapter, an outline, or Reference notes simultaneously.
-* Each pane tracks its own word count and document selection independently.
+  * **Secondary (Right):** Open any second document, chapter folder, outline, Reference note, or Studio Guide simultaneously.
+* **Opening a second document on the right:** Click the **◫** button on any page or folder in the Navigator, `Alt+Click` any Navigator item, or click anywhere inside the right-hand pane (including on a read-only Guide or pane header) to make it the active pane and then click any page in the Navigator.
+* The active pane is highlighted with a blue top accent bar so you can always see which side will receive your next Navigator selection. Editing the same document in both panes automatically keeps the opposite pane in sync on save.
+
+### Distraction-Free Focus Mode (`Ctrl+Shift+F`)
+* Click **✦ Focus** in the top bar (or press `Ctrl+Shift+F` / `Cmd+Shift+F`) to hide the top bar, Navigator, Inspector, and status bar for uninterrupted drafting.
+* Press `Escape` (or click the subtle **Exit Focus · Esc** pill in the top-right corner) to return to the full workspace.
+
+### Find & Replace (`Ctrl+F`, `Ctrl+H`, `Ctrl+Shift+H`)
+* **In-Page Find & Replace:** Press `Ctrl+F` (`Cmd+F`) to find in the active page or Continuous View, or `Ctrl+H` (`Cmd+H`) to open with Replace controls expanded. Supports **Match Case (`Aa`)**, **Whole Word (`ab`)**, and **Regular Expressions (`.*`)** in both WYSIWYG and Raw Markdown modes.
+* **Project-Wide Find & Replace:** Click **Project-Wide…** in the Find bar (or press `Ctrl+Shift+H` / `Cmd+Shift+H`) to search across every page in **Manuscript** and **Reference**, preview highlighted snippets by line number, click any hit to jump straight to it, or run a confirmed **Replace All in Project** (Rubbish and Studio Guides are never modified).
+
+### Document Inspector & Word-Count Goals (`Ctrl+Shift+I`)
+* Click **ⓘ Inspector** in the top bar (or click the **Goal** badge in the status bar, or press `Ctrl+Shift+I`) to open the right-hand Inspector panel:
+  * **Status:** Tag each page as *Draft*, *Outline*, *First Revision*, *Second Revision*, *Final*, or *Notes*. Non-default statuses show a coloured indicator dot in the Navigator and are stored cleanly in each file's YAML front matter when syncing to disk or GitHub.
+  * **Synopsis / Beat Notes:** Keep a brief scene summary or editing notes alongside each page—automatically saved and synced in YAML front matter.
+  * **Word-Count Goals:** Track progress against your **Manuscript Target** (saved per project) and your **Session Target** (with a one-click **Reset** button), plus a status breakdown across all Manuscript pages.
 
 ---
 
@@ -188,8 +205,14 @@ When you are ready to share or publish your manuscript:
 | Action | Shortcut |
 | :--- | :--- |
 | **New Page** | `Ctrl + N` (or `Cmd + N`) |
+| **Toggle Navigator Sidebar** | `Ctrl + Shift + B` (or `Cmd + Shift + B`) |
 | **Toggle Split-Screen** | `Ctrl + \` (or `Cmd + \`) |
+| **Toggle Focus (Zen) Mode** | `Ctrl + Shift + F` (or `Cmd + Shift + F`) |
+| **Toggle Document Inspector & Goals** | `Ctrl + Shift + I` (or `Cmd + Shift + I`) |
 | **Toggle WYSIWYG / Raw Markdown** | `Ctrl + Shift + M` (or `Cmd + Shift + M`) |
+| **Find in Active View** | `Ctrl + F` (or `Cmd + F`) |
+| **Find & Replace in Active View** | `Ctrl + H` (or `Cmd + H`) |
+| **Find & Replace Across Project** | `Ctrl + Shift + H` (or `Cmd + Shift + H`) |
 | **Bold** | `Ctrl + B` (or `Cmd + B`) |
 | **Italic** | `Ctrl + I` (or `Cmd + I`) |
 | **Underline** | `Ctrl + U` (or `Cmd + U`) |

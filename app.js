@@ -73,8 +73,21 @@ import {
   triggerPrintPdf
 } from './compiler.js';
 
+import {
+  FindReplaceController,
+  searchProjectItems,
+  replaceAllInText,
+  renderHighlightedSnippetHtml
+} from './find-replace.js';
+
+import {
+  InspectorController,
+  getStatusMeta,
+  calculateGoalProgress
+} from './inspector.js';
+
 // Application Version (displayed in the top navigation bar)
-export const APP_VERSION = '1.3.3';
+export const APP_VERSION = '1.5.0';
 
 // Application State
 const state = {
@@ -89,6 +102,9 @@ const state = {
   guides: [],
   guidesLoaded: false,
   guidesHidden: localStorage.getItem('manuscript_guides_hidden') === 'true',
+  sidebarCollapsed: localStorage.getItem('manuscript_sidebar_collapsed') === 'true',
+  inspectorOpen: localStorage.getItem('manuscript_inspector_open') === 'true',
+  focusMode: false,
   searchQuery: '',
   theme: localStorage.getItem('manuscript_theme') || 'light',
   editorMode: localStorage.getItem('manuscript_editor_mode') === 'markdown' ? 'markdown' : 'wysiwyg',
@@ -174,6 +190,52 @@ export function changeEditorFontSize(delta) {
 // Editor Instances
 let primaryEditor = null;
 let secondaryEditor = null;
+let findReplaceCtrl = null;
+let inspectorCtrl = null;
+
+function getActiveEditorInstance() {
+  return state.activePaneTarget === 'secondary' && state.splitActive
+    ? secondaryEditor
+    : primaryEditor;
+}
+
+function hasUnsavedPendingEdits() {
+  return Boolean(
+    (primaryEditor && primaryEditor.hasPendingSave()) ||
+    (secondaryEditor && secondaryEditor.hasPendingSave())
+  );
+}
+
+function flushAllPendingSaves() {
+  const promises = [];
+  if (primaryEditor && primaryEditor.hasPendingSave()) {
+    promises.push(primaryEditor.saveNow());
+  }
+  if (secondaryEditor && secondaryEditor.hasPendingSave()) {
+    promises.push(secondaryEditor.saveNow());
+  }
+  return Promise.all(promises);
+}
+
+function setupSaveLifecycleHandlers() {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      flushAllPendingSaves();
+    }
+  });
+
+  window.addEventListener('pagehide', () => {
+    flushAllPendingSaves();
+  });
+
+  window.addEventListener('beforeunload', (e) => {
+    if (hasUnsavedPendingEdits()) {
+      flushAllPendingSaves();
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  });
+}
 
 // Initialise Service Worker
 if ('serviceWorker' in navigator) {
@@ -191,12 +253,19 @@ if ('serviceWorker' in navigator) {
 window.addEventListener('DOMContentLoaded', async () => {
   applyTheme(state.theme);
   applyTypography();
+  if (isInspectorOverlayViewport()) {
+    state.inspectorOpen = false;
+  }
+  applySidebarState();
+  applyInspectorState();
   setupTopBarEvents();
   setupNavigatorGlobalEvents();
   setupKeyboardShortcuts();
+  setupSaveLifecycleHandlers();
 
-  // Initialise Editors
+  // Initialise Editors, Find & Replace, and Document Inspector
   initEditors();
+  initWorkspaceControllers();
 
   // Load Database and Seed if empty
   await openDB();
@@ -206,6 +275,49 @@ window.addEventListener('DOMContentLoaded', async () => {
   // Load built-in Studio Guides into the Navigator (read-only, app-level)
   loadStudioGuides();
 });
+
+function initWorkspaceControllers() {
+  const findBarEl = document.getElementById('find-replace-bar');
+  if (findBarEl) {
+    findReplaceCtrl = new FindReplaceController({
+      barEl: findBarEl,
+      getActiveEditor: () => getActiveEditorInstance(),
+      onOpenProjectFind: (opts) => openProjectFindReplaceModal(opts)
+    });
+  }
+
+  const inspectorEl = document.getElementById('inspector-sidebar');
+  if (inspectorEl) {
+    inspectorCtrl = new InspectorController({
+      sidebarEl: inspectorEl,
+      onUpdateItemMeta: async (item, patch) => {
+        if (!item) return;
+        const fresh = await getItem(item.id);
+        if (!fresh) return;
+        if (patch.status !== undefined) fresh.status = patch.status;
+        if (patch.synopsis !== undefined) fresh.synopsis = patch.synopsis;
+        await saveItem(fresh);
+        await refreshNavigatorItems();
+        if (inspectorCtrl) {
+          inspectorCtrl.setProjectContext(state.currentProject, state.allItems);
+          inspectorCtrl.renderGoals();
+        }
+        triggerAutoGitSync(fresh.project_id);
+      },
+      onUpdateProjectTargets: async ({ targetWords, sessionTarget }) => {
+        if (!state.currentProject) return;
+        state.currentProject.settings = {
+          ...(state.currentProject.settings || {}),
+          target_words: targetWords,
+          session_target_words: sessionTarget
+        };
+        await updateProject(state.currentProject);
+        updateGlobalManuscriptStats();
+        triggerAutoGitSync(state.currentProject.id);
+      }
+    });
+  }
+}
 
 function applyProjectSettings(project) {
   const indentEnabled = Boolean(project?.settings?.paragraph_indent);
@@ -235,7 +347,7 @@ function initEditors() {
       localStorage.setItem('manuscript_editor_mode', mode);
     },
     onSave: async (saveData) => {
-      await handleEditorSave(saveData);
+      await handleEditorSave(saveData, 'primary');
     },
     onStatsChange: (stats) => {
       document.getElementById('primary-pane-stats').textContent = `${stats.words.toLocaleString('en-GB')} words`;
@@ -255,42 +367,107 @@ function initEditors() {
     toolbarEl: toolbarSecondary,
     initialMode: state.editorMode,
     onSave: async (saveData) => {
-      await handleEditorSave(saveData);
+      await handleEditorSave(saveData, 'secondary');
     },
     onStatsChange: (stats) => {
       document.getElementById('secondary-pane-stats').textContent = `${stats.words.toLocaleString('en-GB')} words`;
+      if (state.activePaneTarget === 'secondary') {
+        document.getElementById('stat-active-page').textContent = `${stats.words.toLocaleString('en-GB')} words`;
+      }
+      updateGlobalManuscriptStats();
     },
     onRequestLink: (linkContext) => {
       openLinkModal(linkContext);
     }
   });
 
-  // Track active pane on click/focus (use focusin so nested raw textareas & continuous bodies bubble)
-  canvasPrimary.addEventListener('focusin', () => {
-    state.activePaneTarget = 'primary';
-    highlightActivePane();
-  });
-  canvasSecondary.addEventListener('focusin', () => {
-    state.activePaneTarget = 'secondary';
-    highlightActivePane();
-  });
+  // Track active pane anywhere in either pane (works on read-only Guides, headers, toolbars, empty panes, & editors)
+  const panePrimary = document.getElementById('pane-primary');
+  const paneSecondary = document.getElementById('pane-secondary');
+
+  const bindPaneActivation = (paneEl, paneName) => {
+    if (!paneEl) return;
+    paneEl.addEventListener('mousedown', (e) => {
+      if (e.target.closest('#btn-close-split')) return;
+      setActivePane(paneName);
+    });
+    paneEl.addEventListener('focusin', (e) => {
+      if (e.target.closest('#btn-close-split')) return;
+      setActivePane(paneName);
+    });
+  };
+
+  bindPaneActivation(panePrimary, 'primary');
+  bindPaneActivation(paneSecondary, 'secondary');
+}
+
+function setActivePane(paneName) {
+  const nextPane = paneName === 'secondary' && state.splitActive ? 'secondary' : 'primary';
+  if (state.activePaneTarget === nextPane) return;
+  state.activePaneTarget = nextPane;
+  highlightActivePane();
+  syncInspectorToPane(nextPane);
+}
+
+function syncInspectorToPane(pane) {
+  if (!inspectorCtrl) return;
+  const itemId = pane === 'secondary' ? state.secondaryItemId : state.selectedItemId;
+  if (!itemId) {
+    inspectorCtrl.setActiveItem(null);
+    return;
+  }
+  if (typeof itemId === 'string' && itemId.startsWith('guide:')) {
+    const titleEl = document.getElementById(`${pane}-item-title`);
+    inspectorCtrl.setActiveItem(null, { guideTitle: titleEl?.textContent || 'Studio Guide' });
+    return;
+  }
+  const item = state.allItems.find(i => i.id === itemId);
+  if (item) {
+    inspectorCtrl.setActiveItem(item);
+  }
 }
 
 function highlightActivePane() {
   const p1 = document.getElementById('pane-primary');
   const p2 = document.getElementById('pane-secondary');
+  if (!p1 || !p2) return;
+
   if (!state.splitActive) {
-    p1.style.outline = 'none';
-    p2.style.outline = 'none';
+    p1.classList.remove('active-pane');
+    p2.classList.remove('active-pane');
+    p1.style.borderTop = '';
+    p2.style.borderTop = '';
     return;
   }
-  if (state.activePaneTarget === 'primary') {
-    p1.style.borderTop = '2px solid var(--accent-color)';
-    p2.style.borderTop = 'none';
-  } else {
-    p2.style.borderTop = '2px solid var(--accent-color)';
-    p1.style.borderTop = 'none';
-  }
+
+  const isPrimary = state.activePaneTarget === 'primary';
+  p1.classList.toggle('active-pane', isPrimary);
+  p2.classList.toggle('active-pane', !isPrimary);
+  p1.style.borderTop = isPrimary ? '3px solid var(--accent-color)' : '3px solid transparent';
+  p2.style.borderTop = !isPrimary ? '3px solid var(--accent-color)' : '3px solid transparent';
+}
+
+/**
+ * Choose a sensible default document for the right-hand Split-Screen pane.
+ * Prefers a Reference document, then another Manuscript document distinct from the left pane.
+ */
+export function pickDefaultSecondaryItem(items = [], primaryItemId = null) {
+  const refDoc = items.find(
+    i => i.root_type === 'reference' && i.type === 'document' && i.id !== primaryItemId
+  );
+  if (refDoc) return refDoc;
+
+  const otherManuscriptDoc = items.find(
+    i => i.root_type === 'manuscript' && i.type === 'document' && i.id !== primaryItemId
+  );
+  if (otherManuscriptDoc) return otherManuscriptDoc;
+
+  const anyOtherNonRubbishDoc = items.find(
+    i => i.root_type !== 'rubbish' && i.type === 'document' && i.id !== primaryItemId
+  );
+  if (anyOtherNonRubbishDoc) return anyOtherNonRubbishDoc;
+
+  return items.find(i => i.root_type !== 'rubbish' && i.type === 'document') || null;
 }
 
 // -------------------------------------------------------------
@@ -309,11 +486,11 @@ async function loadProject(projectId) {
   }
 
   // Flush any pending unsaved edits for the outgoing project before switching context
-  if (primaryEditor && primaryEditor.saveTimeout) {
-    primaryEditor.saveNow();
+  if (primaryEditor && primaryEditor.hasPendingSave()) {
+    await primaryEditor.saveNow();
   }
-  if (secondaryEditor && secondaryEditor.saveTimeout) {
-    secondaryEditor.saveNow();
+  if (secondaryEditor && secondaryEditor.hasPendingSave()) {
+    await secondaryEditor.saveNow();
   }
 
   const previousSecondaryGuideId =
@@ -355,13 +532,10 @@ async function loadProject(projectId) {
 
   // Keep split-screen secondary pane scoped to the newly loaded project (preserving an open Studio Guide)
   if (state.splitActive && !previousSecondaryGuideId) {
-    const secondaryDoc =
-      state.allItems.find(i => i.root_type === 'reference' && i.type === 'document') ||
-      orderedDocs[1] ||
-      orderedDocs[0] ||
-      null;
+    const secondaryDoc = pickDefaultSecondaryItem(state.allItems, state.selectedItemId);
     if (secondaryDoc) {
       await selectItem(secondaryDoc.id, 'secondary');
+      setActivePane('primary');
     } else if (secondaryEditor) {
       secondaryEditor.loadDocument(null);
     }
@@ -376,6 +550,9 @@ async function refreshNavigatorItems() {
   state.allItems = await getItemsByProject(state.currentProject.id);
   renderNavigatorTree();
   updateRootCounts();
+  if (inspectorCtrl) {
+    inspectorCtrl.setProjectContext(state.currentProject, state.allItems);
+  }
 }
 
 function updateRootCounts() {
@@ -390,11 +567,53 @@ function updateRootCounts() {
 
 function updateGlobalManuscriptStats() {
   const manuscriptDocs = state.allItems.filter(i => i.root_type === 'manuscript' && i.type === 'document');
-  const totalWords = manuscriptDocs.reduce((acc, doc) => acc + calculateWordCount(doc.content || ''), 0);
+  let totalWords = manuscriptDocs.reduce((acc, doc) => acc + calculateWordCount(doc.content || ''), 0);
+
+  // Account for unsaved live edits in the active editor so goal progress updates immediately as you type
+  if (primaryEditor && !primaryEditor.isReadOnly && primaryEditor.activeItem) {
+    if (primaryEditor.isContinuous && primaryEditor.continuousDocs.length > 0) {
+      const sections = primaryEditor.containerEl.querySelectorAll('.continuous-section');
+      sections.forEach(sec => {
+        const docId = sec.getAttribute('data-id');
+        const body = sec.querySelector('.continuous-body');
+        const storedDoc = manuscriptDocs.find(d => d.id === docId);
+        if (storedDoc && body) {
+          const storedWords = calculateWordCount(storedDoc.content || '');
+          const liveText = body.tagName === 'TEXTAREA' ? body.value : body.innerText;
+          const liveWords = calculateWordCount(liveText);
+          totalWords = Math.max(0, totalWords - storedWords + liveWords);
+        }
+      });
+    } else if (!primaryEditor.isContinuous && primaryEditor.activeItem.root_type === 'manuscript' && primaryEditor.activeItem.type === 'document') {
+      const storedDoc = manuscriptDocs.find(d => d.id === primaryEditor.activeItem.id);
+      const storedWords = storedDoc ? calculateWordCount(storedDoc.content || '') : 0;
+      const liveWords = calculateWordCount(primaryEditor.getCurrentMarkdown());
+      totalWords = Math.max(0, totalWords - storedWords + liveWords);
+    }
+  }
 
   document.getElementById('stat-manuscript-total').textContent = `${totalWords.toLocaleString('en-GB')} words`;
   const readingTime = Math.ceil(totalWords / 225);
   document.getElementById('stat-reading-time').textContent = `${readingTime} min`;
+
+  const targetWords = state.currentProject?.settings?.target_words ?? 50000;
+  const goal = calculateGoalProgress(totalWords, targetWords);
+  const goalBadge = document.getElementById('goal-status-indicator');
+  if (goalBadge) {
+    if (targetWords > 0) {
+      goalBadge.textContent = goal.isComplete
+        ? `Goal: ✓ ${goal.rawPercent}%`
+        : `Goal: ${goal.percent}%`;
+      goalBadge.className = goal.isComplete ? 'status-badge saved' : 'status-badge';
+    } else {
+      goalBadge.textContent = 'Goal: Off';
+      goalBadge.className = 'status-badge';
+    }
+  }
+
+  if (inspectorCtrl) {
+    inspectorCtrl.renderGoals(totalWords);
+  }
 }
 
 // -------------------------------------------------------------
@@ -423,7 +642,8 @@ function renderTreeBranch(rootType, containerEl, query = '') {
     const ul = document.createElement('ul');
     ul.className = 'navigator-node-list';
 
-    for (const item of children) {
+    for (let childIdx = 0; childIdx < children.length; childIdx++) {
+      const item = children[childIdx];
       if (query && !matchesSearch(item, branchItems, query)) {
         continue;
       }
@@ -434,10 +654,11 @@ function renderTreeBranch(rootType, containerEl, query = '') {
       li.setAttribute('draggable', 'true');
 
       const isExpanded = state.expandedFolderIds.has(item.id);
-      const isSelected = state.selectedItemId === item.id;
+      const isSelectedPrimary = state.selectedItemId === item.id;
+      const isSelectedSecondary = state.splitActive && state.secondaryItemId === item.id;
 
       const row = document.createElement('div');
-      row.className = `navigator-item-row ${isSelected ? 'selected' : ''}`;
+      row.className = `navigator-item-row ${isSelectedPrimary ? 'selected' : ''} ${isSelectedSecondary ? 'selected-secondary' : ''}`.trim();
       row.style.paddingLeft = `${10 + depth * 16}px`;
 
       // Chevron
@@ -499,6 +720,16 @@ function renderTreeBranch(rootType, containerEl, query = '') {
         });
         actions.appendChild(permDelBtn);
       } else {
+        const splitOpenBtn = document.createElement('button');
+        splitOpenBtn.className = 'navigator-item-action-btn';
+        splitOpenBtn.title = 'Open in Split Screen (Right Pane)';
+        splitOpenBtn.textContent = '◫';
+        splitOpenBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          selectItem(item.id, 'secondary');
+        });
+        actions.appendChild(splitOpenBtn);
+
         if (item.type === 'folder') {
           const addDocBtn = document.createElement('button');
           addDocBtn.className = 'navigator-item-action-btn';
@@ -519,6 +750,44 @@ function renderTreeBranch(rootType, containerEl, query = '') {
             triggerAutoGitSync();
           });
           actions.appendChild(addDocBtn);
+        }
+
+        if (childIdx > 0) {
+          const upBtn = document.createElement('button');
+          upBtn.className = 'navigator-item-action-btn';
+          upBtn.title = 'Move up';
+          upBtn.textContent = '↑';
+          upBtn.addEventListener('click', async (e) => {
+            e.stopPropagation();
+            await moveItem({
+              itemId: item.id,
+              newParentId: item.parent_id,
+              newRootType: item.root_type,
+              newSortOrder: childIdx - 1
+            });
+            await refreshNavigatorItems();
+            triggerAutoGitSync();
+          });
+          actions.appendChild(upBtn);
+        }
+
+        if (childIdx < children.length - 1) {
+          const downBtn = document.createElement('button');
+          downBtn.className = 'navigator-item-action-btn';
+          downBtn.title = 'Move down';
+          downBtn.textContent = '↓';
+          downBtn.addEventListener('click', async (e) => {
+            e.stopPropagation();
+            await moveItem({
+              itemId: item.id,
+              newParentId: item.parent_id,
+              newRootType: item.root_type,
+              newSortOrder: childIdx + 1
+            });
+            await refreshNavigatorItems();
+            triggerAutoGitSync();
+          });
+          actions.appendChild(downBtn);
         }
 
         const renameBtn = document.createElement('button');
@@ -559,12 +828,20 @@ function renderTreeBranch(rootType, containerEl, query = '') {
 
       row.appendChild(chevron);
       row.appendChild(icon);
+      if (item.type === 'document' && rootType !== 'rubbish' && item.status && item.status !== 'Draft') {
+        const statusMeta = getStatusMeta(item.status);
+        const dot = document.createElement('span');
+        dot.className = `navigator-status-dot status-tone-${statusMeta.tone}`;
+        dot.title = `Status: ${statusMeta.label}`;
+        row.appendChild(dot);
+      }
       row.appendChild(title);
       row.appendChild(actions);
 
-      // Click to select
-      row.addEventListener('click', () => {
-        selectItem(item.id, state.activePaneTarget);
+      // Click to select (Alt+Click opens directly in Split Screen right pane)
+      row.addEventListener('click', (e) => {
+        const target = e.altKey && rootType !== 'rubbish' ? 'secondary' : state.activePaneTarget;
+        selectItem(item.id, target);
       });
 
       // Double-click to rename
@@ -743,6 +1020,15 @@ function clearDragClasses() {
 // -------------------------------------------------------------
 
 export async function selectItem(itemId, targetPane = 'primary') {
+  if (targetPane === 'secondary') {
+    ensureSplitScreenVisible();
+  }
+
+  const editor = targetPane === 'primary' ? primaryEditor : secondaryEditor;
+  if (editor && editor.hasPendingSave()) {
+    await editor.saveNow();
+  }
+
   const item = await getItem(itemId);
   if (!item) return;
 
@@ -751,12 +1037,10 @@ export async function selectItem(itemId, targetPane = 'primary') {
     state.lastDocumentItemId = itemId;
   } else {
     state.secondaryItemId = itemId;
+    state.activePaneTarget = 'secondary';
+    highlightActivePane();
   }
 
-  const editor = targetPane === 'primary' ? primaryEditor : secondaryEditor;
-  if (editor && editor.saveTimeout) {
-    editor.saveNow();
-  }
   const iconEl = document.getElementById(`${targetPane}-item-icon`);
   const titleEl = document.getElementById(`${targetPane}-item-title`);
   const modeBadgeEl = document.getElementById(`${targetPane}-pane-mode`);
@@ -766,28 +1050,44 @@ export async function selectItem(itemId, targetPane = 'primary') {
   if (item.type === 'folder') {
     iconEl.textContent = '📁';
     modeBadgeEl.textContent = 'Continuous View';
-    // Collect all descendant documents
+    // Collect all descendant documents (state.allItems was refreshed by awaited saveNow)
     const descendants = collectDescendantDocuments(item.id, item.root_type);
     editor.loadContinuousView(item, descendants);
 
-    const folderWords = descendants.reduce((acc, d) => acc + calculateWordCount(d.content || ''), 0);
-    document.getElementById('stat-active-section').textContent = `${folderWords.toLocaleString('en-GB')} words`;
+    if (targetPane === state.activePaneTarget || targetPane === 'primary') {
+      const folderWords = descendants.reduce((acc, d) => acc + calculateWordCount(d.content || ''), 0);
+      document.getElementById('stat-active-section').textContent = `${folderWords.toLocaleString('en-GB')} words`;
+    }
   } else {
     iconEl.textContent = item.root_type === 'reference' ? '📝' : '📄';
     modeBadgeEl.textContent = 'Document';
     editor.loadDocument(item);
 
     // Calculate parent folder stats for status bar
-    if (item.parent_id) {
-      const parentFolder = await getItem(item.parent_id);
-      if (parentFolder) {
-        const folderDocs = collectDescendantDocuments(parentFolder.id, item.root_type);
-        const folderWords = folderDocs.reduce((acc, d) => acc + calculateWordCount(d.content || ''), 0);
-        document.getElementById('stat-active-section').textContent = `${folderWords.toLocaleString('en-GB')} words`;
+    if (targetPane === state.activePaneTarget || targetPane === 'primary') {
+      if (item.parent_id) {
+        const parentFolder = await getItem(item.parent_id);
+        if (parentFolder) {
+          const folderDocs = collectDescendantDocuments(parentFolder.id, item.root_type);
+          const folderWords = folderDocs.reduce((acc, d) => acc + calculateWordCount(d.content || ''), 0);
+          document.getElementById('stat-active-section').textContent = `${folderWords.toLocaleString('en-GB')} words`;
+        }
+      } else {
+        document.getElementById('stat-active-section').textContent = '—';
       }
-    } else {
-      document.getElementById('stat-active-section').textContent = '—';
     }
+  }
+
+  if (inspectorCtrl && (targetPane === 'primary' || targetPane === state.activePaneTarget)) {
+    inspectorCtrl.setActiveItem(item);
+  }
+
+  if (findReplaceCtrl && findReplaceCtrl.isOpen) {
+    findReplaceCtrl.refreshMatches({ selectFirst: false });
+  }
+
+  if (isMobileViewport()) {
+    closeMobileDrawers();
   }
 
   renderNavigatorTree();
@@ -815,8 +1115,9 @@ function collectDescendantDocuments(folderId, rootType) {
   return docs;
 }
 
-async function handleEditorSave(saveData) {
+async function handleEditorSave(saveData, sourcePane = 'primary') {
   let savedProjectId = state.currentProject?.id || null;
+  const savedDocIds = new Set();
 
   if (saveData.isContinuous) {
     for (const update of saveData.updates) {
@@ -825,17 +1126,42 @@ async function handleEditorSave(saveData) {
         savedProjectId = doc.project_id;
         doc.content = update.content;
         await saveItem(doc);
+        savedDocIds.add(doc.id);
       }
     }
   } else if (saveData.item) {
     savedProjectId = saveData.item.project_id || savedProjectId;
     await saveItem(saveData.item);
+    savedDocIds.add(saveData.item.id);
   }
 
   // Only refresh UI and trigger auto-sync if the saved item belongs to the active project
   if (state.currentProject && savedProjectId === state.currentProject.id) {
     await refreshNavigatorItems();
     updateGlobalManuscriptStats();
+
+    // Keep the opposite Split-Screen pane fresh if it displays the same document (and is not currently focused)
+    if (state.splitActive && savedDocIds.size > 0) {
+      const otherEditor = sourcePane === 'primary' ? secondaryEditor : primaryEditor;
+      if (
+        otherEditor &&
+        !otherEditor.isReadOnly &&
+        otherEditor.activeItem &&
+        !otherEditor.containerEl.contains(document.activeElement)
+      ) {
+        if (!otherEditor.isContinuous && savedDocIds.has(otherEditor.activeItem.id)) {
+          const fresh = state.allItems.find(i => i.id === otherEditor.activeItem.id);
+          if (fresh) otherEditor.loadDocument(fresh);
+        } else if (otherEditor.isContinuous) {
+          const touchesContinuous = otherEditor.continuousDocs.some(d => savedDocIds.has(d.id));
+          if (touchesContinuous && otherEditor.activeItem.id) {
+            const descendants = collectDescendantDocuments(otherEditor.activeItem.id, otherEditor.activeItem.root_type);
+            otherEditor.loadContinuousView(otherEditor.activeItem, descendants);
+          }
+        }
+      }
+    }
+
     triggerAutoGitSync(savedProjectId);
   }
 }
@@ -1040,6 +1366,42 @@ function setupTopBarEvents() {
     openProjectModal();
   });
 
+  // Sidebar Collapse / Mobile Drawer Toggle
+  document.getElementById('btn-toggle-sidebar')?.addEventListener('click', toggleSidebar);
+  document.getElementById('sidebar-backdrop')?.addEventListener('click', closeMobileDrawers);
+
+  // Find & Replace Bar Toggle
+  document.getElementById('btn-find-replace')?.addEventListener('click', () => {
+    if (findReplaceCtrl) {
+      if (findReplaceCtrl.isOpen) findReplaceCtrl.close();
+      else findReplaceCtrl.open({ withReplace: false });
+    }
+  });
+
+  // Distraction-Free Focus Mode Toggle
+  document.getElementById('btn-focus-mode')?.addEventListener('click', () => toggleFocusMode());
+  document.getElementById('btn-exit-focus')?.addEventListener('click', () => toggleFocusMode(false));
+
+  // Document Inspector & Word-Count Goals Toggle
+  document.getElementById('btn-toggle-inspector')?.addEventListener('click', toggleInspector);
+  document.getElementById('btn-close-inspector')?.addEventListener('click', () => {
+    state.inspectorOpen = false;
+    localStorage.setItem('manuscript_inspector_open', 'false');
+    applyInspectorState();
+  });
+  document.getElementById('goal-status-indicator')?.addEventListener('click', toggleInspector);
+
+  // Sync mobile/desktop drawer classes cleanly on viewport resize
+  window.addEventListener('resize', () => {
+    if (!isMobileViewport()) {
+      document.getElementById('navigator-sidebar')?.classList.remove('mobile-open');
+    }
+    if (!isInspectorOverlayViewport()) {
+      document.getElementById('inspector-sidebar')?.classList.remove('mobile-open');
+    }
+    updateBackdropVisibility();
+  });
+
   // Split-Screen Toggle
   const splitBtn = document.getElementById('btn-toggle-split');
   splitBtn.addEventListener('click', toggleSplitScreen);
@@ -1107,6 +1469,99 @@ function setupTopBarEvents() {
   }
 }
 
+function isMobileViewport() {
+  return window.innerWidth <= 768;
+}
+
+function isInspectorOverlayViewport() {
+  return window.innerWidth <= 1024;
+}
+
+function updateBackdropVisibility() {
+  const backdrop = document.getElementById('sidebar-backdrop');
+  if (!backdrop) return;
+  const navOpen = document.getElementById('navigator-sidebar')?.classList.contains('mobile-open');
+  const inspOpen = document.getElementById('inspector-sidebar')?.classList.contains('mobile-open');
+  backdrop.classList.toggle('visible', Boolean(navOpen || inspOpen));
+}
+
+function closeMobileDrawers() {
+  document.getElementById('navigator-sidebar')?.classList.remove('mobile-open');
+  document.getElementById('inspector-sidebar')?.classList.remove('mobile-open');
+  updateBackdropVisibility();
+}
+
+function applySidebarState() {
+  const nav = document.getElementById('navigator-sidebar');
+  const btn = document.getElementById('btn-toggle-sidebar');
+  if (!nav) return;
+  if (!isMobileViewport()) {
+    nav.classList.toggle('collapsed', state.sidebarCollapsed);
+    nav.classList.remove('mobile-open');
+  }
+  if (btn) {
+    const isVisible = isMobileViewport() ? nav.classList.contains('mobile-open') : !state.sidebarCollapsed;
+    btn.setAttribute('aria-expanded', isVisible ? 'true' : 'false');
+  }
+  updateBackdropVisibility();
+}
+
+function toggleSidebar() {
+  const nav = document.getElementById('navigator-sidebar');
+  if (!nav) return;
+  if (isMobileViewport()) {
+    const willOpen = !nav.classList.contains('mobile-open');
+    closeMobileDrawers();
+    if (willOpen) nav.classList.add('mobile-open');
+    updateBackdropVisibility();
+  } else {
+    state.sidebarCollapsed = !state.sidebarCollapsed;
+    localStorage.setItem('manuscript_sidebar_collapsed', state.sidebarCollapsed ? 'true' : 'false');
+    applySidebarState();
+  }
+}
+
+function applyInspectorState() {
+  const insp = document.getElementById('inspector-sidebar');
+  const btn = document.getElementById('btn-toggle-inspector');
+  if (!insp) return;
+
+  if (isInspectorOverlayViewport()) {
+    insp.classList.toggle('mobile-open', state.inspectorOpen);
+    insp.classList.toggle('collapsed', !state.inspectorOpen);
+  } else {
+    insp.classList.remove('mobile-open');
+    insp.classList.toggle('collapsed', !state.inspectorOpen);
+  }
+  if (btn) {
+    btn.classList.toggle('active', state.inspectorOpen);
+    btn.setAttribute('aria-expanded', state.inspectorOpen ? 'true' : 'false');
+  }
+  updateBackdropVisibility();
+}
+
+function toggleInspector() {
+  const willOpen = !state.inspectorOpen;
+  if (isInspectorOverlayViewport() && willOpen) {
+    document.getElementById('navigator-sidebar')?.classList.remove('mobile-open');
+  }
+  state.inspectorOpen = willOpen;
+  localStorage.setItem('manuscript_inspector_open', state.inspectorOpen ? 'true' : 'false');
+  applyInspectorState();
+}
+
+function toggleFocusMode(forceState = null) {
+  state.focusMode = typeof forceState === 'boolean' ? forceState : !state.focusMode;
+  document.body.classList.toggle('focus-mode', state.focusMode);
+  const btn = document.getElementById('btn-focus-mode');
+  if (btn) {
+    btn.classList.toggle('active', state.focusMode);
+  }
+  if (state.focusMode) {
+    closeMobileDrawers();
+  }
+}
+
 function toggleSplitScreen() {
   state.splitActive = !state.splitActive;
   const paneSecondary = document.getElementById('pane-secondary');
@@ -1116,11 +1571,22 @@ function toggleSplitScreen() {
     paneSecondary.style.display = 'flex';
     splitBtn.classList.add('active');
 
-    // If secondary has no item yet, select a Reference note or second document
-    if (!state.secondaryItemId) {
-      const referenceItem = state.allItems.find(i => i.root_type === 'reference' && i.type === 'document') || state.allItems[1];
-      if (referenceItem) {
-        selectItem(referenceItem.id, 'secondary');
+    const isSecondaryGuide = typeof state.secondaryItemId === 'string' && state.secondaryItemId.startsWith('guide:');
+    const existingSecondaryDoc = !isSecondaryGuide && state.secondaryItemId
+      ? state.allItems.find(i => i.id === state.secondaryItemId && i.root_type !== 'rubbish')
+      : null;
+
+    if (isSecondaryGuide && secondaryEditor && secondaryEditor.isReadOnly) {
+      // Keep the already loaded Studio Guide in the right pane
+    } else if (existingSecondaryDoc) {
+      // Reload in case the secondary editor was cleared while split screen was closed
+      selectItem(existingSecondaryDoc.id, 'secondary');
+    } else {
+      const fallbackItem = pickDefaultSecondaryItem(state.allItems, state.selectedItemId);
+      if (fallbackItem) {
+        selectItem(fallbackItem.id, 'secondary');
+      } else if (secondaryEditor) {
+        secondaryEditor.loadDocument(null);
       }
     }
   } else {
@@ -1130,6 +1596,7 @@ function toggleSplitScreen() {
   }
 
   highlightActivePane();
+  renderNavigatorTree();
 }
 
 function setupNavigatorGlobalEvents() {
@@ -1257,15 +1724,53 @@ function setupKeyboardShortcuts() {
     const isMac = navigator.platform.toUpperCase().indexOf('MAC') >= 0;
     const modifier = isMac ? e.metaKey : e.ctrlKey;
 
+    if (e.key === 'Escape') {
+      const hasModal = Boolean(document.getElementById('active-modal-overlay'));
+      if (!hasModal) {
+        if (findReplaceCtrl && findReplaceCtrl.isOpen) {
+          e.preventDefault();
+          findReplaceCtrl.close();
+          return;
+        }
+        if (state.focusMode) {
+          e.preventDefault();
+          toggleFocusMode(false);
+          return;
+        }
+        closeMobileDrawers();
+      }
+      return;
+    }
+
     if (modifier && e.key === '\\') {
       e.preventDefault();
       toggleSplitScreen();
     } else if (modifier && e.shiftKey && (e.key === 'm' || e.key === 'M')) {
       e.preventDefault();
-      const targetEditor = state.activePaneTarget === 'secondary' && state.splitActive
-        ? secondaryEditor
-        : primaryEditor;
+      const targetEditor = getActiveEditorInstance();
       if (targetEditor) targetEditor.toggleMode();
+    } else if (modifier && e.shiftKey && (e.key === 'h' || e.key === 'H')) {
+      e.preventDefault();
+      openProjectFindReplaceModal({
+        query: findReplaceCtrl?.query || '',
+        replacement: findReplaceCtrl?.replacement || '',
+        options: findReplaceCtrl ? { ...findReplaceCtrl.options } : {}
+      });
+    } else if (modifier && e.shiftKey && (e.key === 'b' || e.key === 'B')) {
+      e.preventDefault();
+      toggleSidebar();
+    } else if (modifier && e.shiftKey && (e.key === 'f' || e.key === 'F')) {
+      e.preventDefault();
+      toggleFocusMode();
+    } else if (modifier && e.shiftKey && (e.key === 'i' || e.key === 'I')) {
+      e.preventDefault();
+      toggleInspector();
+    } else if (modifier && !e.shiftKey && !e.altKey && (e.key === 'f' || e.key === 'F')) {
+      e.preventDefault();
+      if (findReplaceCtrl) findReplaceCtrl.open({ withReplace: false });
+    } else if (modifier && !e.shiftKey && !e.altKey && (e.key === 'h' || e.key === 'H')) {
+      e.preventDefault();
+      if (findReplaceCtrl) findReplaceCtrl.open({ withReplace: true });
     } else if (modifier && (e.key === 'n' || e.key === 'N') && !e.shiftKey) {
       e.preventDefault();
       document.getElementById('btn-add-page').click();
@@ -1280,6 +1785,220 @@ function setupKeyboardShortcuts() {
       openGuideInWorkspace('user-guide.md', 0);
     }
   });
+}
+
+async function openProjectFindReplaceModal({ query = '', replacement = '', options = {} } = {}) {
+  // Ensure latest unsaved edits are persisted before searching project-wide
+  await flushAllPendingSaves();
+  await refreshNavigatorItems();
+
+  const safeVal = (s = '') => String(s)
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+
+  const bodyHtml = `
+    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px;">
+      <div class="form-group" style="margin-bottom: 0;">
+        <label for="proj-find-query">Find across project</label>
+        <input type="text" id="proj-find-query" class="form-control" value="${safeVal(query)}" placeholder="Search phrase or pattern…" />
+      </div>
+      <div class="form-group" style="margin-bottom: 0;">
+        <label for="proj-find-replace">Replace with</label>
+        <input type="text" id="proj-find-replace" class="form-control" value="${safeVal(replacement)}" placeholder="Replacement text…" />
+      </div>
+    </div>
+
+    <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin-bottom: 12px; font-size: 0.85rem;">
+      <label style="display: inline-flex; align-items: center; gap: 5px; cursor: pointer;">
+        <input type="checkbox" id="proj-find-ms" checked /> Manuscript
+      </label>
+      <label style="display: inline-flex; align-items: center; gap: 5px; cursor: pointer;">
+        <input type="checkbox" id="proj-find-ref" checked /> Reference
+      </label>
+      <span style="color: var(--border-color);">|</span>
+      <label style="display: inline-flex; align-items: center; gap: 5px; cursor: pointer;">
+        <input type="checkbox" id="proj-find-case" ${options.caseSensitive ? 'checked' : ''} /> Match case
+      </label>
+      <label style="display: inline-flex; align-items: center; gap: 5px; cursor: pointer;">
+        <input type="checkbox" id="proj-find-word" ${options.wholeWord ? 'checked' : ''} /> Whole word
+      </label>
+      <label style="display: inline-flex; align-items: center; gap: 5px; cursor: pointer;">
+        <input type="checkbox" id="proj-find-regex" ${options.useRegex ? 'checked' : ''} /> Regex
+      </label>
+    </div>
+
+    <div id="proj-find-summary" style="font-size: 0.84rem; color: var(--text-muted); margin-bottom: 8px;">
+      Enter a search term to scan your Manuscript and Reference pages.
+    </div>
+    <div id="proj-find-results" class="project-find-results"></div>
+  `;
+
+  let latestSearch = { results: [], totalMatches: 0, matchedDocuments: 0, error: null };
+
+  renderModal('🔍 Find & Replace Across Project', bodyHtml, [
+    { label: 'Close', onClick: () => closeModal() },
+    {
+      label: 'Replace All in Project',
+      primary: true,
+      onClick: async () => {
+        const q = document.getElementById('proj-find-query').value;
+        const rep = document.getElementById('proj-find-replace').value;
+        const opts = readModalOpts();
+
+        if (!q || latestSearch.totalMatches === 0) {
+          alert('No matches to replace.');
+          return;
+        }
+
+        const ok = confirm(
+          `Replace ${latestSearch.totalMatches.toLocaleString('en-GB')} ${latestSearch.totalMatches === 1 ? 'occurrence' : 'occurrences'} across ${latestSearch.matchedDocuments} ${latestSearch.matchedDocuments === 1 ? 'page' : 'pages'}?\n\nRubbish items and built-in Studio Guides are never modified.`
+        );
+        if (!ok) return;
+
+        let replacedTotal = 0;
+        const modifiedIds = new Set();
+
+        for (const group of latestSearch.results) {
+          const item = await getItem(group.itemId);
+          if (!item) continue;
+          const res = replaceAllInText(item.content || '', q, rep, opts);
+          if (res.count > 0) {
+            item.content = res.text;
+            await saveItem(item);
+            replacedTotal += res.count;
+            modifiedIds.add(item.id);
+          }
+        }
+
+        await refreshNavigatorItems();
+        updateGlobalManuscriptStats();
+
+        // Reload active pane(s) if their document or folder was affected
+        if (state.selectedItemId && !String(state.selectedItemId).startsWith('guide:')) {
+          const cur = state.allItems.find(i => i.id === state.selectedItemId);
+          if (cur && (modifiedIds.has(cur.id) || cur.type === 'folder')) {
+            await selectItem(cur.id, 'primary');
+          }
+        }
+        if (state.splitActive && state.secondaryItemId && !String(state.secondaryItemId).startsWith('guide:')) {
+          const sec = state.allItems.find(i => i.id === state.secondaryItemId);
+          if (sec && (modifiedIds.has(sec.id) || sec.type === 'folder')) {
+            await selectItem(sec.id, 'secondary');
+          }
+        }
+
+        if (replacedTotal > 0) {
+          triggerAutoGitSync();
+        }
+        runModalSearch();
+        document.getElementById('proj-find-summary').textContent =
+          `Replaced ${replacedTotal.toLocaleString('en-GB')} ${replacedTotal === 1 ? 'occurrence' : 'occurrences'} across ${modifiedIds.size} ${modifiedIds.size === 1 ? 'page' : 'pages'}.`;
+      }
+    }
+  ], { wide: true });
+
+  const qInput = document.getElementById('proj-find-query');
+  const resultsEl = document.getElementById('proj-find-results');
+  const summaryEl = document.getElementById('proj-find-summary');
+
+  function readModalOpts() {
+    return {
+      includeManuscript: document.getElementById('proj-find-ms').checked,
+      includeReference: document.getElementById('proj-find-ref').checked,
+      caseSensitive: document.getElementById('proj-find-case').checked,
+      wholeWord: document.getElementById('proj-find-word').checked,
+      useRegex: document.getElementById('proj-find-regex').checked
+    };
+  }
+
+  function runModalSearch() {
+    const q = qInput.value;
+    const opts = readModalOpts();
+    latestSearch = searchProjectItems(state.allItems, q, opts);
+
+    if (!q) {
+      summaryEl.textContent = 'Enter a search term to scan your Manuscript and Reference pages.';
+      resultsEl.innerHTML = '';
+      return;
+    }
+
+    if (latestSearch.error) {
+      summaryEl.innerHTML = `<span style="color: var(--danger-color);">${escapeSyncHtml(latestSearch.error)}</span>`;
+      resultsEl.innerHTML = '';
+      return;
+    }
+
+    if (latestSearch.totalMatches === 0) {
+      summaryEl.textContent = 'No matches found in the selected scope.';
+      resultsEl.innerHTML = '<div style="padding: 16px; color: var(--text-muted); font-size: 0.85rem;">Try adjusting your search phrase or scope checkboxes.</div>';
+      return;
+    }
+
+    summaryEl.textContent = `Found ${latestSearch.totalMatches.toLocaleString('en-GB')} ${latestSearch.totalMatches === 1 ? 'match' : 'matches'} across ${latestSearch.matchedDocuments} ${latestSearch.matchedDocuments === 1 ? 'page' : 'pages'}. Click any hit to jump straight to it.`;
+
+    resultsEl.innerHTML = latestSearch.results.map(group => {
+      const hitsHtml = group.matches.slice(0, 50).map((m, hitIdx) => `
+        <button type="button" class="project-find-hit-row" data-item-id="${escapeSyncHtml(group.itemId)}" data-hit-idx="${hitIdx}">
+          <span class="project-find-line-badge">L${m.lineNumber}</span>
+          <span>${renderHighlightedSnippetHtml(m)}</span>
+        </button>
+      `).join('');
+      const truncatedNote = group.matches.length > 50
+        ? `<div style="padding: 6px 12px; font-size: 0.76rem; color: var(--text-muted);">…and ${group.matches.length - 50} more matches in this page</div>`
+        : '';
+      return `
+        <div class="project-find-group">
+          <div class="project-find-group-header">
+            <div>
+              <strong>${escapeSyncHtml(group.title)}</strong>
+              <span class="project-find-path"> · ${escapeSyncHtml(group.pathLabel)}</span>
+            </div>
+            <span class="pane-badge">${group.matches.length} ${group.matches.length === 1 ? 'hit' : 'hits'}</span>
+          </div>
+          ${hitsHtml}
+          ${truncatedNote}
+        </div>
+      `;
+    }).join('');
+
+    resultsEl.querySelectorAll('.project-find-hit-row').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const targetId = btn.getAttribute('data-item-id');
+        const hitIdx = parseInt(btn.getAttribute('data-hit-idx'), 10) || 0;
+        const currentOpts = readModalOpts();
+        const currentQuery = qInput.value;
+        const currentRep = document.getElementById('proj-find-replace').value;
+
+        closeModal();
+        await selectItem(targetId, state.activePaneTarget);
+        if (findReplaceCtrl) {
+          findReplaceCtrl.options = {
+            caseSensitive: currentOpts.caseSensitive,
+            wholeWord: currentOpts.wholeWord,
+            useRegex: currentOpts.useRegex
+          };
+          findReplaceCtrl.btnCase?.classList.toggle('active', currentOpts.caseSensitive);
+          findReplaceCtrl.btnWord?.classList.toggle('active', currentOpts.wholeWord);
+          findReplaceCtrl.btnRegex?.classList.toggle('active', currentOpts.useRegex);
+          findReplaceCtrl.replacement = currentRep;
+          if (findReplaceCtrl.replaceInput) findReplaceCtrl.replaceInput.value = currentRep;
+          findReplaceCtrl.open({ withReplace: Boolean(currentRep), initialQuery: currentQuery });
+          findReplaceCtrl.refreshMatches({ targetIndex: hitIdx });
+        }
+      });
+    });
+  }
+
+  qInput.addEventListener('input', runModalSearch);
+  ['proj-find-ms', 'proj-find-ref', 'proj-find-case', 'proj-find-word', 'proj-find-regex'].forEach(id => {
+    document.getElementById(id)?.addEventListener('change', runModalSearch);
+  });
+
+  runModalSearch();
+  qInput.focus();
+  qInput.select();
 }
 
 // -------------------------------------------------------------
@@ -3089,8 +3808,8 @@ async function selectGuide(docKey, sectionIndex = null, targetPane = 'primary') 
   }
 
   const editor = targetPane === 'primary' ? primaryEditor : secondaryEditor;
-  if (editor && editor.saveTimeout) {
-    editor.saveNow();
+  if (editor && editor.hasPendingSave()) {
+    await editor.saveNow();
   }
 
   const validIndex =
@@ -3233,6 +3952,14 @@ async function selectGuide(docKey, sectionIndex = null, targetPane = 'primary') 
         await selectItem(fallbackDoc.id, 'primary');
       }
     });
+  }
+
+  if (inspectorCtrl && (targetPane === 'primary' || targetPane === state.activePaneTarget)) {
+    inspectorCtrl.setActiveItem(null, { guideTitle: section ? section.title : guide.label });
+  }
+
+  if (isMobileViewport()) {
+    closeMobileDrawers();
   }
 
   renderNavigatorTree();

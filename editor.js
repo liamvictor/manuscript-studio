@@ -155,6 +155,9 @@ function formatEmphasis(str = '') {
 
   // Strikethrough (~~)
   res = res.replace(/~~(.*?)~~/g, '<del>$1</del>');
+
+  // Safe underline tag (only exact attribute-free <u>...</u>, already escaped)
+  res = res.replace(/&lt;u&gt;([\s\S]*?)&lt;\/u&gt;/gi, '<u>$1</u>');
   return res;
 }
 
@@ -567,11 +570,23 @@ export function htmlToMarkdown(htmlOrNode) {
       case 'em':
       case 'i':
         return inner ? `*${inner}*` : '';
+      case 'u':
+        return inner ? `<u>${inner}</u>` : '';
       case 'del':
       case 's':
         return inner ? `~~${inner}~~` : '';
       case 'code':
         return inner ? `\`${inner}\`` : '';
+      case 'span': {
+        if (!inner) return '';
+        const style = (node.getAttribute('style') || '').toLowerCase();
+        let out = inner;
+        if (/font-weight\s*:\s*(bold|[6-9]00)/.test(style)) out = `**${out}**`;
+        if (/font-style\s*:\s*italic/.test(style)) out = `*${out}*`;
+        if (/text-decoration[^;]*underline/.test(style)) out = `<u>${out}</u>`;
+        if (/text-decoration[^;]*line-through/.test(style)) out = `~~${out}~~`;
+        return out;
+      }
       case 'a': {
         const href = sanitizeUrl(node.getAttribute('href') || '');
         const label = inner.trim();
@@ -612,8 +627,9 @@ export function htmlToMarkdown(htmlOrNode) {
 
 export function calculateWordCount(textOrHtml = '') {
   if (!textOrHtml) return 0;
-  // Strip HTML tags if present
+  // Strip inline formatting tags without splitting words, then replace remaining tags with spaces
   const plainText = textOrHtml
+    .replace(/<\/?(?:u|b|i|em|strong|s|del|span|code)[^>]*>/gi, '')
     .replace(/<[^>]+>/g, ' ')
     .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '$1');
   // Strip markdown symbols
@@ -624,6 +640,47 @@ export function calculateWordCount(textOrHtml = '') {
   if (!clean) return 0;
   const words = clean.split(/\s+/).filter(w => w.length > 0);
   return words.length;
+}
+
+/**
+ * Strip scripts, styles, comments, and non-content elements from pasted HTML
+ */
+export function stripUnsafeHtmlForPaste(rawHtml = '') {
+  if (!rawHtml || typeof rawHtml !== 'string') return '';
+  return rawHtml
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<(script|style|noscript|iframe|object|embed|head|meta|link|title)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<(meta|link)\b[^>]*\/?>/gi, '')
+    .trim();
+}
+
+/**
+ * Normalise pasted plain text into clean Markdown paragraphs (no raw HTML/inline styles)
+ */
+export function normalisePastedPlainText(rawText = '') {
+  return String(rawText || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .replace(/\u00A0/g, ' ')
+    .replace(/\n{3,}/g, '\n\n');
+}
+
+/**
+ * Convert cleaned Markdown from clipboard into either inline HTML (single plain line)
+ * or block HTML (multi-line or block-level Markdown) for safe WYSIWYG insertion.
+ */
+export function buildCleanPasteHtml(cleanedMarkdown = '') {
+  const md = String(cleanedMarkdown || '').replace(/\r\n/g, '\n');
+  if (!md) return '';
+
+  const isSingleInlineLine =
+    !md.includes('\n') &&
+    !/^(#{1,6}\s+|>\s?|[-*+]\s+|\d+\.\s+|(\*{3,}|-{3,}|_{3,})$)/.test(md.trim());
+
+  if (isSingleInlineLine) {
+    return formatInline(md);
+  }
+  return markdownToHtml(md);
 }
 
 export function calculateStats(textOrHtml = '') {
@@ -757,6 +814,7 @@ export class EditorInstance {
 
     this.activeItem = null;
     this.saveTimeout = null;
+    this.pendingSavePromise = Promise.resolve();
     this.isContinuous = false;
     this.isReadOnly = false;
     this.continuousDocs = [];
@@ -1176,18 +1234,19 @@ export class EditorInstance {
 
   handlePaste(e) {
     const text = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
-    if (!text) return;
+    const html = e.clipboardData ? e.clipboardData.getData('text/html') : '';
+    if (!text && !html) return;
 
     const trimmed = text.trim();
     const isSingleBareUrl = /^https?:\/\/[^\s<>"]+$/i.test(trimmed);
     const isSingleMdLink = /^\[([^\]]+)\]\(([^)\s]+)\)$/.test(trimmed);
 
-    if (isSingleBareUrl || isSingleMdLink) {
-      const sel = window.getSelection();
-      if (!sel || sel.rangeCount === 0) return;
-      const range = sel.getRangeAt(0);
-      if (!this.containerEl.contains(range.commonAncestorContainer)) return;
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return;
+    const range = sel.getRangeAt(0);
+    if (!this.containerEl.contains(range.commonAncestorContainer)) return;
 
+    if (isSingleBareUrl || isSingleMdLink) {
       e.preventDefault();
       if (isSingleMdLink) {
         const m = trimmed.match(/^\[([^\]]+)\]\(([^)\s]+)\)$/);
@@ -1206,6 +1265,30 @@ export class EditorInstance {
         return;
       }
     }
+
+    // Sanitise rich-text or multi-line paste so inline styles, scripts, and Word/Docs clutter never enter the canvas
+    e.preventDefault();
+    let cleanedMarkdown = '';
+    if (html && typeof DOMParser !== 'undefined') {
+      const stripped = stripUnsafeHtmlForPaste(html);
+      if (stripped) {
+        const parsed = new DOMParser().parseFromString(stripped, 'text/html');
+        if (parsed && parsed.body) {
+          cleanedMarkdown = htmlToMarkdown(parsed.body);
+        }
+      }
+    }
+    if (!cleanedMarkdown) {
+      cleanedMarkdown = normalisePastedPlainText(text);
+    }
+
+    const cleanHtml = buildCleanPasteHtml(cleanedMarkdown);
+    if (cleanHtml) {
+      document.execCommand('insertHTML', false, cleanHtml);
+    } else if (text) {
+      document.execCommand('insertText', false, normalisePastedPlainText(text));
+    }
+    this.handleInput();
   }
 
   executeCommand(cmd, value = null) {
@@ -1369,13 +1452,37 @@ export class EditorInstance {
     }
   }
 
+  hasPendingSave() {
+    return Boolean(this.saveTimeout);
+  }
+
+  getCurrentMarkdown() {
+    if (this.isReadOnly) return '';
+    if (this.isContinuous) {
+      return Array.from(this.containerEl.querySelectorAll('.continuous-section'))
+        .map(sec => {
+          const body = sec.querySelector('.continuous-body');
+          if (!body) return '';
+          return body.tagName === 'TEXTAREA' ? body.value : htmlToMarkdown(body);
+        })
+        .join('\n\n');
+    }
+    if (!this.activeItem) return '';
+    const textarea = this.mode === 'markdown'
+      ? this.containerEl.querySelector('textarea.raw-markdown-textarea')
+      : null;
+    return textarea ? textarea.value : htmlToMarkdown(this.containerEl);
+  }
+
   saveNow() {
     if (this.saveTimeout) {
       clearTimeout(this.saveTimeout);
       this.saveTimeout = null;
     }
 
-    if (this.isReadOnly) return;
+    if (this.isReadOnly) return Promise.resolve();
+
+    let savePromise = Promise.resolve();
 
     if (this.isContinuous) {
       // Save each modified section
@@ -1393,7 +1500,7 @@ export class EditorInstance {
       });
 
       if (this.onSave) {
-        this.onSave({ isContinuous: true, updates });
+        savePromise = Promise.resolve(this.onSave({ isContinuous: true, updates }));
       }
       this.setSaveStatus('All changes saved');
     } else if (this.activeItem) {
@@ -1403,10 +1510,13 @@ export class EditorInstance {
       const md = textarea ? textarea.value : htmlToMarkdown(this.containerEl);
       this.activeItem.content = md;
       if (this.onSave) {
-        this.onSave({ isContinuous: false, item: this.activeItem });
+        savePromise = Promise.resolve(this.onSave({ isContinuous: false, item: this.activeItem }));
       }
       this.setSaveStatus('All changes saved');
     }
+
+    this.pendingSavePromise = savePromise;
+    return savePromise;
   }
 
   // Load a read-only formatted documentation / guide view
