@@ -5,8 +5,10 @@
 
 import {
   getItemsByProject,
+  getAllProjects,
   saveDirectoryHandle,
   getDirectoryHandle,
+  getAllDirectoryHandles,
   saveItem,
   createItem,
   deleteItemPermanently,
@@ -29,6 +31,25 @@ export function slugify(text = '') {
     .replace(/[^a-z0-9]+/g, '-') // replace non-alphanumeric with hyphens
     .replace(/^-+|-+$/g, '') // trim hyphens
     || 'untitled';
+}
+
+/**
+ * Sanitise a user-supplied subfolder name for safe File System Access API creation
+ */
+export function sanitiseFolderName(raw = '', fallback = 'untitled-project') {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/[\/\\:*?"<>|]+/g, '-')
+    .replace(/^\.+/, '')
+    .replace(/\.+$/, '')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '');
+
+  if (!cleaned || cleaned === '.' || cleaned === '..') {
+    return slugify(fallback || 'untitled-project');
+  }
+  return cleaned;
 }
 
 function padIndex(index) {
@@ -108,6 +129,7 @@ export function buildDiskManifest(project, items) {
 
   return {
     formatVersion: 1,
+    projectId: project.id || null,
     title: project.title || 'Untitled Project',
     author: project.author || 'Author',
     settings: project.settings || {},
@@ -183,6 +205,7 @@ export async function inspectDirectoryForManuscript(dirHandle) {
   return {
     hasExistingContent,
     hasManifest,
+    manifestProjectId: manifest?.projectId || null,
     manifestTitle: manifest?.title || null,
     manuscriptFiles: manuscriptCounts.files,
     referenceFiles: referenceCounts.files,
@@ -191,24 +214,238 @@ export async function inspectDirectoryForManuscript(dirHandle) {
   };
 }
 
+function normaliseTitleForMatch(title = '') {
+  return String(title || '').trim().toLowerCase();
+}
+
+async function directoryHasManuscriptMarkers(subDirHandle) {
+  try {
+    await subDirHandle.getFileHandle('manuscript.json');
+    return true;
+  } catch {
+    // ignore
+  }
+  for (const name of ['Manuscript', 'Reference', 'Research']) {
+    try {
+      await subDirHandle.getDirectoryHandle(name);
+      return true;
+    } catch {
+      // ignore
+    }
+  }
+  return false;
+}
+
 /**
- * Ask user to select directory and save handle
+ * Load all linked project directory handles from IndexedDB (enriched with project titles)
  */
-export async function pickAndLinkDirectory(projectId) {
+async function loadOtherLinkedProjectsFromDB(currentProjectId) {
+  try {
+    const [handles, projects] = await Promise.all([
+      getAllDirectoryHandles(),
+      getAllProjects()
+    ]);
+    const projectMap = new Map(projects.map(p => [p.id, p]));
+    const otherLinks = handles
+      .filter(entry => entry.project_id !== currentProjectId && entry.handle)
+      .map(entry => ({
+        projectId: entry.project_id,
+        title: projectMap.get(entry.project_id)?.title || entry.handle.name || 'Another Project',
+        handle: entry.handle
+      }));
+    const allProjectIds = new Set(projects.map(p => p.id));
+    return { otherLinks, allProjectIds };
+  } catch {
+    return { otherLinks: [], allProjectIds: new Set() };
+  }
+}
+
+/**
+ * Check whether dirHandle refers to the exact same directory already linked to another project
+ */
+export async function findLinkedOtherProject(dirHandle, currentProjectId, otherLinks = null) {
+  if (!dirHandle) return null;
+  let links = otherLinks;
+  if (!links) {
+    const loaded = await loadOtherLinkedProjectsFromDB(currentProjectId);
+    links = loaded.otherLinks;
+  }
+
+  for (const entry of links) {
+    if (!entry || entry.projectId === currentProjectId || !entry.handle) continue;
+    try {
+      if (typeof entry.handle.isSameEntry === 'function') {
+        const same = await entry.handle.isSameEntry(dirHandle);
+        if (same) {
+          return {
+            projectId: entry.projectId,
+            title: entry.title || 'Another Project'
+          };
+        }
+      }
+    } catch {
+      // Ignore handles that cannot be compared
+    }
+  }
+  return null;
+}
+
+/**
+ * Non-destructively assess a directory handle against a specific project.
+ * Detects whether the directory is empty, belongs to the same project, belongs to a
+ * different project (via linked handle or manuscript.json), is a parent workspace
+ * holding sibling project folders, or contains unrelated files.
+ */
+export async function assessDirectoryForProject(dirHandle, project, options = {}) {
+  const info = await inspectDirectoryForManuscript(dirHandle);
+
+  let otherLinks = options.otherLinks;
+  let allProjectIds = options.allProjectIds;
+  if (otherLinks === undefined || allProjectIds === undefined) {
+    const loaded = await loadOtherLinkedProjectsFromDB(project?.id);
+    if (otherLinks === undefined) otherLinks = loaded.otherLinks;
+    if (allProjectIds === undefined) allProjectIds = loaded.allProjectIds;
+  }
+  const knownProjectIds = allProjectIds instanceof Set
+    ? allProjectIds
+    : new Set(Array.isArray(allProjectIds) ? allProjectIds : []);
+
+  const linkedOtherProject = await findLinkedOtherProject(dirHandle, project?.id, otherLinks);
+
+  const suggestedSubfolderName = slugify(project?.title || 'untitled-project');
+  const siblingProjects = [];
+  const otherTopLevelEntries = [];
+  let suggestedSubfolderExists = false;
+  let existingSuggestedSubfolderName = null;
+
+  try {
+    for await (const [name, handle] of dirHandle.entries()) {
+      if (name.startsWith('.')) continue;
+
+      if (handle.kind === 'directory' && name.toLowerCase() === suggestedSubfolderName.toLowerCase()) {
+        suggestedSubfolderExists = true;
+        existingSuggestedSubfolderName = name;
+      }
+
+      if (name === 'Manuscript' || name === 'Reference' || name === 'Research' || name === 'manuscript.json') {
+        continue;
+      }
+
+      if (handle.kind === 'directory') {
+        const looksLikeProject = await directoryHasManuscriptMarkers(handle);
+        if (looksLikeProject) {
+          siblingProjects.push(name);
+          continue;
+        }
+      }
+
+      otherTopLevelEntries.push({ name, kind: handle.kind });
+    }
+  } catch {
+    // Fail gracefully if directory iteration is restricted
+  }
+
+  siblingProjects.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+
+  const hasManifestProjectId = Boolean(info.manifestProjectId);
+  const manifestProjectIdMatches = Boolean(hasManifestProjectId && project?.id && info.manifestProjectId === project.id);
+  const manifestProjectIdBelongsToKnownOther = Boolean(
+    hasManifestProjectId &&
+    project?.id &&
+    info.manifestProjectId !== project.id &&
+    knownProjectIds.has(info.manifestProjectId)
+  );
+  const manifestTitleDiffers = Boolean(
+    info.manifestTitle &&
+    project?.title &&
+    normaliseTitleForMatch(info.manifestTitle) !== normaliseTitleForMatch(project.title)
+  );
+
+  let matchStatus = 'empty';
+  let conflictReason = null;
+  let strictBlock = false;
+  let otherProjectTitle = null;
+
+  if (linkedOtherProject) {
+    matchStatus = 'different-project';
+    conflictReason = 'linked-to-other-project';
+    strictBlock = true;
+    otherProjectTitle = linkedOtherProject.title || info.manifestTitle || dirHandle.name;
+  } else if (info.hasManifest && manifestProjectIdMatches) {
+    matchStatus = 'same-project';
+  } else if (info.hasManifest && (manifestProjectIdBelongsToKnownOther || manifestTitleDiffers)) {
+    matchStatus = 'different-project';
+    conflictReason = manifestProjectIdBelongsToKnownOther
+      ? 'manifest-project-id-mismatch'
+      : 'manifest-title-mismatch';
+    strictBlock = manifestProjectIdBelongsToKnownOther;
+    otherProjectTitle = info.manifestTitle || dirHandle.name;
+  } else if (info.hasManifest) {
+    matchStatus = 'same-project';
+  } else if (info.hasExistingContent) {
+    matchStatus = 'unknown-manuscript';
+  } else if (siblingProjects.length > 0 || suggestedSubfolderExists) {
+    matchStatus = 'parent-workspace';
+  } else if (otherTopLevelEntries.length > 0) {
+    matchStatus = 'non-empty-other';
+  } else {
+    matchStatus = 'empty';
+  }
+
+  return {
+    ...info,
+    dirName: dirHandle.name || '',
+    matchStatus,
+    conflictReason,
+    strictBlock,
+    otherProjectTitle,
+    linkedOtherProject,
+    siblingProjects,
+    otherTopLevelEntries,
+    suggestedSubfolderName,
+    suggestedSubfolderExists,
+    existingSuggestedSubfolderName
+  };
+}
+
+/**
+ * Ask user to select a directory and verify read/write permission WITHOUT saving to IndexedDB yet.
+ */
+export async function pickDirectoryHandle({ startIn = null } = {}) {
   if (!isFileSystemAccessSupported()) {
     throw new Error('The File System Access API is not supported in this browser. Please use Chrome, Edge, or a Chromium-based browser for direct folder sync, or use the Export/Import features.');
   }
 
-  const dirHandle = await window.showDirectoryPicker({
-    mode: 'readwrite'
-  });
+  let dirHandle;
+  const pickerOptions = { mode: 'readwrite' };
+  if (startIn) {
+    pickerOptions.startIn = startIn;
+  }
 
-  // Verify permission
+  try {
+    dirHandle = await window.showDirectoryPicker(pickerOptions);
+  } catch (err) {
+    // Some browsers reject startIn handles if unsupported; retry without startIn unless user cancelled
+    if (startIn && err?.name !== 'AbortError') {
+      dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
+    } else {
+      throw err;
+    }
+  }
+
   const hasPerm = await verifyPermission(dirHandle, true);
   if (!hasPerm) {
     throw new Error('Permission to write to the selected directory was denied.');
   }
 
+  return dirHandle;
+}
+
+/**
+ * Ask user to select directory and save handle
+ */
+export async function pickAndLinkDirectory(projectId) {
+  const dirHandle = await pickDirectoryHandle();
   await saveDirectoryHandle(projectId, dirHandle);
   return dirHandle;
 }
@@ -267,9 +504,47 @@ export async function writeProjectToDirectoryHandle(dirHandle, project, items, o
 }
 
 /**
+ * Guarded write to a directory handle: checks whether the folder belongs to a different
+ * project before touching any files, unless force === true.
+ */
+export async function safeWriteProjectToDirectoryHandle(dirHandle, project, items, options = {}) {
+  const {
+    onProgress = null,
+    force = false,
+    otherLinks,
+    allProjectIds
+  } = options || {};
+
+  if (!force) {
+    const assessment = await assessDirectoryForProject(dirHandle, project, {
+      otherLinks,
+      allProjectIds
+    });
+    if (assessment.matchStatus === 'different-project') {
+      return {
+        success: false,
+        conflict: 'different-project',
+        strictBlock: assessment.strictBlock,
+        assessment,
+        dirName: dirHandle.name,
+        reason: `The folder "${dirHandle.name}" belongs to another project ("${assessment.otherProjectTitle}"). Nothing on disk was overwritten.`
+      };
+    }
+  }
+
+  await writeProjectToDirectoryHandle(dirHandle, project, items, onProgress);
+  return { success: true, dirName: dirHandle.name };
+}
+
+/**
  * Push entire project tree to the linked directory
  */
-export async function pushProjectToDisk(project, onProgress = null) {
+export async function pushProjectToDisk(project, progressOrOptions = null) {
+  const options = typeof progressOrOptions === 'function'
+    ? { onProgress: progressOrOptions }
+    : (progressOrOptions || {});
+  const { onProgress = null, force = false } = options;
+
   const dirHandle = await getDirectoryHandle(project.id);
   if (!dirHandle) return { success: false, reason: 'No directory linked' };
 
@@ -279,10 +554,17 @@ export async function pushProjectToDisk(project, onProgress = null) {
   }
 
   const items = await getItemsByProject(project.id);
-  await writeProjectToDirectoryHandle(dirHandle, project, items, onProgress);
+  const result = await safeWriteProjectToDirectoryHandle(dirHandle, project, items, {
+    onProgress,
+    force
+  });
+
+  if (!result.success) {
+    return result;
+  }
 
   if (onProgress) onProgress('Synchronisation complete');
-  return { success: true };
+  return { success: true, dirName: dirHandle.name };
 }
 
 /**

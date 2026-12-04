@@ -22,7 +22,9 @@ import {
   duplicateItem,
   seedInitialProjectIfEmpty,
   createExampleProject,
+  saveDirectoryHandle,
   getDirectoryHandle,
+  getAllDirectoryHandles,
   removeDirectoryHandle,
   saveGitHubConfig,
   getGitHubConfig,
@@ -32,13 +34,17 @@ import {
 import {
   EditorInstance,
   calculateWordCount,
-  renderDocMarkdown
+  renderDocMarkdown,
+  splitMarkdownIntoGuideSections
 } from './editor.js';
 
 import {
   isFileSystemAccessSupported,
-  pickAndLinkDirectory,
-  inspectDirectoryForManuscript,
+  slugify,
+  sanitiseFolderName,
+  pickDirectoryHandle,
+  assessDirectoryForProject,
+  findLinkedOtherProject,
   pushProjectToDisk,
   pullProjectFromDisk
 } from './fs-sync.js';
@@ -68,7 +74,7 @@ import {
 } from './compiler.js';
 
 // Application Version (displayed in the top navigation bar)
-export const APP_VERSION = '1.3.2';
+export const APP_VERSION = '1.3.3';
 
 // Application State
 const state = {
@@ -79,6 +85,10 @@ const state = {
   activePaneTarget: 'primary', // 'primary' | 'secondary'
   secondaryItemId: null,
   expandedFolderIds: new Set(),
+  expandedGuideKeys: new Set(),
+  guides: [],
+  guidesLoaded: false,
+  guidesHidden: localStorage.getItem('manuscript_guides_hidden') === 'true',
   searchQuery: '',
   theme: localStorage.getItem('manuscript_theme') || 'light',
   editorMode: localStorage.getItem('manuscript_editor_mode') === 'markdown' ? 'markdown' : 'wysiwyg',
@@ -192,6 +202,9 @@ window.addEventListener('DOMContentLoaded', async () => {
   await openDB();
   const initialProject = await seedInitialProjectIfEmpty();
   await loadProject(initialProject.id);
+
+  // Load built-in Studio Guides into the Navigator (read-only, app-level)
+  loadStudioGuides();
 });
 
 function applyProjectSettings(project) {
@@ -285,10 +298,36 @@ function highlightActivePane() {
 // -------------------------------------------------------------
 
 async function loadProject(projectId) {
+  // Cancel any pending auto-sync timers from the outgoing project
+  if (syncDebounceTimer) {
+    clearTimeout(syncDebounceTimer);
+    syncDebounceTimer = null;
+  }
+  if (githubAutoPushTimer) {
+    clearTimeout(githubAutoPushTimer);
+    githubAutoPushTimer = null;
+  }
+
+  // Flush any pending unsaved edits for the outgoing project before switching context
+  if (primaryEditor && primaryEditor.saveTimeout) {
+    primaryEditor.saveNow();
+  }
+  if (secondaryEditor && secondaryEditor.saveTimeout) {
+    secondaryEditor.saveNow();
+  }
+
+  const previousSecondaryGuideId =
+    state.splitActive && typeof state.secondaryItemId === 'string' && state.secondaryItemId.startsWith('guide:')
+      ? state.secondaryItemId
+      : null;
+
   const project = await getProject(projectId);
   if (!project) return;
 
   state.currentProject = project;
+  state.selectedItemId = null;
+  state.secondaryItemId = previousSecondaryGuideId;
+  state.expandedFolderIds.clear();
   document.getElementById('active-project-title').textContent = project.title;
   applyProjectSettings(project);
 
@@ -309,9 +348,25 @@ async function loadProject(projectId) {
   const orderedDocs = collectDescendantDocuments(null, 'manuscript');
   const firstDoc = orderedDocs[0] || manuscriptItems[0];
   if (firstDoc) {
-    selectItem(firstDoc.id, 'primary');
+    await selectItem(firstDoc.id, 'primary');
   } else {
     primaryEditor.loadDocument(null);
+  }
+
+  // Keep split-screen secondary pane scoped to the newly loaded project (preserving an open Studio Guide)
+  if (state.splitActive && !previousSecondaryGuideId) {
+    const secondaryDoc =
+      state.allItems.find(i => i.root_type === 'reference' && i.type === 'document') ||
+      orderedDocs[1] ||
+      orderedDocs[0] ||
+      null;
+    if (secondaryDoc) {
+      await selectItem(secondaryDoc.id, 'secondary');
+    } else if (secondaryEditor) {
+      secondaryEditor.loadDocument(null);
+    }
+  } else if (!state.splitActive && secondaryEditor) {
+    secondaryEditor.loadDocument(null);
   }
 
   updateGlobalManuscriptStats();
@@ -352,6 +407,7 @@ function renderNavigatorTree() {
   renderTreeBranch('manuscript', document.getElementById('tree-manuscript'), query);
   renderTreeBranch('reference', document.getElementById('tree-reference'), query);
   renderTreeBranch('rubbish', document.getElementById('tree-rubbish'), query);
+  renderGuidesTree(query);
 }
 
 function renderTreeBranch(rootType, containerEl, query = '') {
@@ -692,6 +748,7 @@ export async function selectItem(itemId, targetPane = 'primary') {
 
   if (targetPane === 'primary') {
     state.selectedItemId = itemId;
+    state.lastDocumentItemId = itemId;
   } else {
     state.secondaryItemId = itemId;
   }
@@ -759,21 +816,28 @@ function collectDescendantDocuments(folderId, rootType) {
 }
 
 async function handleEditorSave(saveData) {
+  let savedProjectId = state.currentProject?.id || null;
+
   if (saveData.isContinuous) {
     for (const update of saveData.updates) {
       const doc = await getItem(update.id);
       if (doc) {
+        savedProjectId = doc.project_id;
         doc.content = update.content;
         await saveItem(doc);
       }
     }
   } else if (saveData.item) {
+    savedProjectId = saveData.item.project_id || savedProjectId;
     await saveItem(saveData.item);
   }
 
-  await refreshNavigatorItems();
-  updateGlobalManuscriptStats();
-  triggerAutoGitSync();
+  // Only refresh UI and trigger auto-sync if the saved item belongs to the active project
+  if (state.currentProject && savedProjectId === state.currentProject.id) {
+    await refreshNavigatorItems();
+    updateGlobalManuscriptStats();
+    triggerAutoGitSync(savedProjectId);
+  }
 }
 
 // -------------------------------------------------------------
@@ -783,26 +847,55 @@ async function handleEditorSave(saveData) {
 let syncDebounceTimer = null;
 let githubAutoPushTimer = null;
 
-function triggerAutoGitSync() {
+function triggerAutoGitSync(targetProjectId = state.currentProject?.id) {
+  if (!targetProjectId) return;
+
   if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
   syncDebounceTimer = setTimeout(async () => {
-    const handle = await getDirectoryHandle(state.currentProject.id);
+    syncDebounceTimer = null;
+    if (!state.currentProject || state.currentProject.id !== targetProjectId) return;
+
+    const projectSnapshot = { ...state.currentProject };
+    const handle = await getDirectoryHandle(projectSnapshot.id);
     if (handle) {
       const indicator = document.getElementById('sync-status-indicator');
       if (indicator) indicator.textContent = 'Syncing to disk…';
       try {
-        await pushProjectToDisk(state.currentProject);
-        if (indicator) indicator.textContent = 'Folder: Synced';
+        const res = await pushProjectToDisk(projectSnapshot);
+        if (!state.currentProject || state.currentProject.id !== projectSnapshot.id) return;
+        if (res.success) {
+          if (indicator) {
+            indicator.textContent = `Folder: ${handle.name}`;
+            indicator.className = 'status-badge saved';
+          }
+        } else if (res.conflict === 'different-project') {
+          if (indicator) {
+            indicator.textContent = 'Folder: Conflict';
+            indicator.className = 'status-badge conflict';
+          }
+          const syncBtnLabel = document.getElementById('sync-btn-label');
+          if (syncBtnLabel) syncBtnLabel.textContent = 'Folder Conflict';
+        } else if (indicator) {
+          indicator.textContent = 'Folder: Paused';
+          indicator.className = 'status-badge';
+        }
       } catch (e) {
         console.warn('Auto disk sync error:', e);
-        if (indicator) indicator.textContent = 'Folder: Error';
+        if (indicator && state.currentProject?.id === projectSnapshot.id) {
+          indicator.textContent = 'Folder: Error';
+          indicator.className = 'status-badge';
+        }
       }
     }
   }, 1200);
 
   if (githubAutoPushTimer) clearTimeout(githubAutoPushTimer);
   githubAutoPushTimer = setTimeout(async () => {
-    const ghConfig = await getGitHubConfig(state.currentProject.id);
+    githubAutoPushTimer = null;
+    if (!state.currentProject || state.currentProject.id !== targetProjectId) return;
+
+    const projectSnapshot = { ...state.currentProject };
+    const ghConfig = await getGitHubConfig(projectSnapshot.id);
     if (ghConfig && ghConfig.autoSync && ghConfig.token && ghConfig.owner && ghConfig.repo) {
       const ghIndicator = document.getElementById('github-status-indicator');
       if (ghIndicator) {
@@ -810,7 +903,8 @@ function triggerAutoGitSync() {
         ghIndicator.className = 'status-badge saving';
       }
       try {
-        const res = await pushProjectToGitHub(state.currentProject, ghConfig);
+        const res = await pushProjectToGitHub(projectSnapshot, ghConfig);
+        if (!state.currentProject || state.currentProject.id !== projectSnapshot.id) return;
         if (res.success) {
           if (ghIndicator) {
             ghIndicator.textContent = `GitHub: ${ghConfig.branch || 'main'} ✓`;
@@ -827,7 +921,7 @@ function triggerAutoGitSync() {
         }
       } catch (e) {
         console.warn('Auto GitHub sync error:', e);
-        if (ghIndicator) {
+        if (ghIndicator && state.currentProject?.id === projectSnapshot.id) {
           ghIndicator.textContent = 'GitHub: Error';
           ghIndicator.className = 'status-badge';
         }
@@ -859,19 +953,69 @@ async function updateGitHubSyncStatus() {
   }
 }
 
+async function inspectLinkedFolderConflict(dirHandle, project) {
+  if (!dirHandle || !project) return null;
+
+  const linkedOther = await findLinkedOtherProject(dirHandle, project.id);
+  if (linkedOther) {
+    return {
+      matchStatus: 'different-project',
+      conflictReason: 'linked-to-other-project',
+      strictBlock: true,
+      otherProjectTitle: linkedOther.title || dirHandle.name,
+      linkedOtherProject: linkedOther,
+      dirName: dirHandle.name,
+      suggestedSubfolderName: slugify(project.title || 'untitled-project')
+    };
+  }
+
+  try {
+    if (typeof dirHandle.queryPermission === 'function' && (await dirHandle.queryPermission({ mode: 'read' })) === 'granted') {
+      const assessment = await assessDirectoryForProject(dirHandle, project);
+      if (assessment.matchStatus === 'different-project') {
+        return assessment;
+      }
+    }
+  } catch {
+    // Permission not granted yet; pushProjectToDisk will still guard before writing
+  }
+
+  return null;
+}
+
 async function updateFolderSyncStatus() {
   const indicator = document.getElementById('sync-status-indicator');
   const syncBtnLabel = document.getElementById('sync-btn-label');
-  const handle = await getDirectoryHandle(state.currentProject.id);
+  const syncBtn = document.getElementById('btn-link-folder');
+  const project = state.currentProject;
+  if (!project) return;
+
+  const handle = await getDirectoryHandle(project.id);
+  if (!state.currentProject || state.currentProject.id !== project.id) return;
 
   if (handle) {
-    indicator.textContent = 'Folder: Linked';
-    indicator.className = 'status-badge saved';
-    syncBtnLabel.textContent = 'Git Synced';
+    const conflict = await inspectLinkedFolderConflict(handle, project);
+    if (!state.currentProject || state.currentProject.id !== project.id) return;
+
+    if (conflict) {
+      indicator.textContent = 'Folder: Conflict';
+      indicator.className = 'status-badge conflict';
+      indicator.title = `Linked folder "${handle.name}" belongs to "${conflict.otherProjectTitle}". Click to resolve.`;
+      syncBtnLabel.textContent = 'Folder Conflict';
+      if (syncBtn) syncBtn.title = `Conflict: "${handle.name}" belongs to "${conflict.otherProjectTitle}"`;
+    } else {
+      indicator.textContent = `Folder: ${handle.name}`;
+      indicator.className = 'status-badge saved';
+      indicator.title = `Linked to local folder: ${handle.name}`;
+      syncBtnLabel.textContent = 'Local Synced';
+      if (syncBtn) syncBtn.title = `Linked to local folder: ${handle.name}`;
+    }
   } else {
     indicator.textContent = 'Folder: Unlinked';
     indicator.className = 'status-badge';
+    indicator.title = 'Click to link a local folder for this project';
     syncBtnLabel.textContent = 'Link Local Folder';
+    if (syncBtn) syncBtn.title = 'Link to local directory for clean Git synchronisation';
   }
 }
 
@@ -954,11 +1098,11 @@ function setupTopBarEvents() {
     applyTheme(newTheme);
   });
 
-  // Help & User Guide Modal
+  // Help & Studio Guides Button
   const helpBtn = document.getElementById('btn-help-modal');
   if (helpBtn) {
     helpBtn.addEventListener('click', () => {
-      openHelpModal();
+      openGuideInWorkspace('user-guide.md', 0);
     });
   }
 }
@@ -1045,6 +1189,30 @@ function setupNavigatorGlobalEvents() {
     }
   });
 
+  // Hide Guides Button
+  const hideGuidesBtn = document.getElementById('btn-hide-guides');
+  if (hideGuidesBtn) {
+    hideGuidesBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      state.guidesHidden = true;
+      localStorage.setItem('manuscript_guides_hidden', 'true');
+      renderGuidesTree(state.searchQuery.toLowerCase().trim());
+    });
+  }
+
+  // Guides Root Header Toggle
+  const guidesHeader = document.getElementById('root-header-guides');
+  const guidesChevron = document.getElementById('chevron-guides');
+  const guidesList = document.getElementById('tree-guides');
+  if (guidesHeader && guidesChevron && guidesList) {
+    guidesHeader.addEventListener('click', (e) => {
+      if (e.target.closest('#btn-hide-guides')) return;
+      const isVisible = guidesList.style.display !== 'none';
+      guidesList.style.display = isVisible ? 'none' : 'block';
+      guidesChevron.classList.toggle('expanded', !isVisible);
+    });
+  }
+
   // Root Headers toggle expand
   setupRootHeaderToggle('manuscript');
   setupRootHeaderToggle('reference');
@@ -1109,7 +1277,7 @@ function setupKeyboardShortcuts() {
       changeEditorFontSize(-1);
     } else if (e.key === 'F1') {
       e.preventDefault();
-      openHelpModal();
+      openGuideInWorkspace('user-guide.md', 0);
     }
   });
 }
@@ -1249,18 +1417,27 @@ async function openRenameProjectModal(projectId) {
 }
 
 async function openProjectModal() {
-  const projects = await getAllProjects();
+  const [projects, dirHandles] = await Promise.all([
+    getAllProjects(),
+    getAllDirectoryHandles()
+  ]);
+  const handleByProjectId = new Map(dirHandles.map(entry => [entry.project_id, entry.handle]));
   const safeHtml = (s = '') => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   let listHtml = '<div style="margin-bottom: 20px;"><h4>Your Projects</h4><ul style="list-style: none; margin-top: 8px;">';
 
   projects.forEach(p => {
     const isActive = p.id === state.currentProject.id;
+    const linkedHandle = handleByProjectId.get(p.id);
+    const folderBadge = linkedHandle
+      ? `<span class="status-badge" style="margin-left: 6px; font-size: 0.72rem;" title="Linked local folder: ${safeHtml(linkedHandle.name)}">📁 ${safeHtml(linkedHandle.name)}</span>`
+      : '';
     listHtml += `
       <li style="display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; background: var(--bg-primary); border: 1px solid var(--border-color); border-radius: 6px; margin-bottom: 6px;">
         <div>
           <strong>${safeHtml(p.title)}</strong>
           <span style="font-size: 0.75rem; color: var(--text-muted); margin-left: 8px;">${new Date(p.updated_at).toLocaleDateString('en-GB')}</span>
           ${isActive ? '<span class="status-badge saved" style="margin-left: 6px;">Active</span>' : ''}
+          ${folderBadge}
         </div>
         <div style="display: flex; gap: 6px;">
           ${!isActive ? `<button class="nav-btn" data-switch-id="${p.id}">Switch</button>` : ''}
@@ -1540,7 +1717,8 @@ async function openGitHubSyncModal() {
   renderModal('Direct GitHub Sync (PC & Mobile)', bodyHtml, footerButtons);
 
   document.getElementById('btn-gh-docs').addEventListener('click', () => {
-    openHelpModal('sync-architecture.md');
+    closeModal();
+    openGuideInWorkspace('github-sync-guide.md', 0);
   });
 
   document.getElementById('btn-gh-test').addEventListener('click', async () => {
@@ -1618,30 +1796,289 @@ async function openGitHubSyncModal() {
   });
 }
 
-// 2. Folder Synchronisation Modal
-function openExistingFolderChoiceModal(dirHandle, info) {
-  const safeText = (s = '') => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+// 2. Folder Synchronisation Modals
+function escapeSyncHtml(s = '') {
+  return String(s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function formatAssessmentSummary(info) {
+  const parts = [];
+  if (info.manuscriptFiles > 0) parts.push(`${info.manuscriptFiles} Manuscript file${info.manuscriptFiles === 1 ? '' : 's'}`);
+  if (info.referenceFiles > 0) parts.push(`${info.referenceFiles} Reference file${info.referenceFiles === 1 ? '' : 's'}`);
+  if (info.hasManifest) parts.push('manuscript.json manifest');
+  return parts.length > 0 ? parts.join(', ') : `${info.totalFolders || 0} folder(s)`;
+}
+
+async function selectAndAssessFolder({ startIn = null } = {}) {
+  try {
+    if (syncDebounceTimer) {
+      clearTimeout(syncDebounceTimer);
+      syncDebounceTimer = null;
+    }
+    const pickedHandle = await pickDirectoryHandle({ startIn });
+    await handlePickedDirectoryHandle(pickedHandle);
+  } catch (e) {
+    if (e?.name === 'AbortError') return;
+    alert(e.message);
+  }
+}
+
+async function handlePickedDirectoryHandle(pickedHandle) {
+  const assessment = await assessDirectoryForProject(pickedHandle, state.currentProject);
+
+  if (assessment.matchStatus === 'different-project') {
+    openDifferentProjectFolderModal(pickedHandle, assessment, { alreadyLinked: false });
+    return;
+  }
+
+  if (assessment.matchStatus === 'same-project' || assessment.matchStatus === 'unknown-manuscript') {
+    openExistingFolderChoiceModal(pickedHandle, assessment);
+    return;
+  }
+
+  if (assessment.matchStatus === 'parent-workspace' || assessment.matchStatus === 'non-empty-other') {
+    openCreateSubfolderModal(pickedHandle, assessment);
+    return;
+  }
+
+  // Empty folder -> safe to link and initialise directly
+  await saveDirectoryHandle(state.currentProject.id, pickedHandle);
+  const res = await pushProjectToDisk(state.currentProject);
+  await updateFolderSyncStatus();
+  if (res.success) {
+    closeModal();
+    alert(`Folder "${pickedHandle.name}" linked and initialised with "${state.currentProject.title}".`);
+  } else {
+    alert(`Synchronisation error: ${res.reason}`);
+  }
+}
+
+function openCreateSubfolderModal(parentHandle, assessment) {
+  const currentTitle = escapeSyncHtml(state.currentProject.title);
+  const parentName = escapeSyncHtml(parentHandle.name);
+  const suggested = assessment.suggestedSubfolderName || slugify(state.currentProject.title);
+  const isWorkspace = assessment.matchStatus === 'parent-workspace';
+
+  let contextHtml = '';
+  if (isWorkspace) {
+    const siblingNames = (assessment.siblingProjects || []).map(n => `<code>${escapeSyncHtml(n)}</code>`).join(', ');
+    const siblingNote = siblingNames
+      ? `<p style="margin: 4px 0 0; font-size: 0.85rem; color: var(--text-muted);">Detected sibling project folder(s): ${siblingNames}</p>`
+      : '';
+    const existingSubNote = assessment.suggestedSubfolderExists
+      ? `<p style="margin: 6px 0 0; font-size: 0.85rem;">An existing subfolder <code>${escapeSyncHtml(assessment.existingSuggestedSubfolderName)}/</code> was already found inside <strong>${parentName}</strong>.</p>`
+      : `<p style="margin: 6px 0 0; font-size: 0.85rem;">No local folder for <strong>${currentTitle}</strong> exists inside <strong>${parentName}</strong> yet.</p>`;
+
+    contextHtml = `
+      <div style="padding: 10px 12px; background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 6px; margin-bottom: 12px;">
+        <strong>Project workspace folder detected: "${parentName}"</strong>
+        ${siblingNote}
+        ${existingSubNote}
+      </div>
+    `;
+  } else {
+    const entryCount = assessment.otherTopLevelEntries?.length || 0;
+    contextHtml = `
+      <div style="padding: 10px 12px; background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 6px; margin-bottom: 12px;">
+        <strong>"${parentName}" already contains ${entryCount} item${entryCount === 1 ? '' : 's'}</strong>
+        <p style="margin: 4px 0 0; font-size: 0.85rem; color: var(--text-muted);">Nothing on disk has been modified yet. Creating a dedicated subfolder keeps <strong>${currentTitle}</strong> cleanly separated from other files.</p>
+      </div>
+    `;
+  }
+
+  const bodyHtml = `
+    <div style="font-size: 0.9rem; line-height: 1.6; color: var(--text-main);">
+      ${contextHtml}
+      <div class="form-group" style="margin-top: 10px;">
+        <label for="new-local-subfolder-input">Local folder name inside <code>${parentName}/</code></label>
+        <input type="text" id="new-local-subfolder-input" class="form-control" value="${escapeSyncHtml(assessment.existingSuggestedSubfolderName || suggested)}" placeholder="${escapeSyncHtml(suggested)}" />
+        <p class="form-help" style="margin-top: 4px;">Creates (or opens) <code>${parentName}/&lt;folder-name&gt;/</code> and links it to <strong>${currentTitle}</strong>.</p>
+      </div>
+    </div>
+  `;
+
+  const openOrCreateSubfolder = async () => {
+    const input = document.getElementById('new-local-subfolder-input');
+    const folderName = sanitiseFolderName(input?.value || '', state.currentProject.title);
+
+    // Check if the subfolder already exists before creating it so we never overwrite an existing subfolder
+    let existingSubDir = null;
+    try {
+      existingSubDir = await parentHandle.getDirectoryHandle(folderName, { create: false });
+    } catch {
+      existingSubDir = null;
+    }
+
+    if (existingSubDir) {
+      await handlePickedDirectoryHandle(existingSubDir);
+      return;
+    }
+
+    try {
+      const createdSubDir = await parentHandle.getDirectoryHandle(folderName, { create: true });
+      await saveDirectoryHandle(state.currentProject.id, createdSubDir);
+      const res = await pushProjectToDisk(state.currentProject);
+      await updateFolderSyncStatus();
+      if (res.success) {
+        closeModal();
+        alert(`Created "${folderName}" inside "${parentHandle.name}" and synced "${state.currentProject.title}".`);
+      } else {
+        alert(`Synchronisation error: ${res.reason}`);
+      }
+    } catch (err) {
+      alert(`Could not create subfolder "${folderName}": ${err.message}`);
+    }
+  };
+
+  const buttons = [
+    {
+      label: assessment.suggestedSubfolderExists
+        ? `📁 Open "${assessment.existingSuggestedSubfolderName}/" (Recommended)`
+        : '📁 Create Subfolder & Sync (Recommended)',
+      primary: true,
+      onClick: openOrCreateSubfolder
+    }
+  ];
+
+  if (!isWorkspace) {
+    buttons.push({
+      label: `Sync Directly into "${parentHandle.name}"`,
+      primary: false,
+      onClick: async () => {
+        await saveDirectoryHandle(state.currentProject.id, parentHandle);
+        const res = await pushProjectToDisk(state.currentProject);
+        await updateFolderSyncStatus();
+        if (res.success) {
+          closeModal();
+          alert(`Folder "${parentHandle.name}" linked and initialised with "${state.currentProject.title}".`);
+        } else {
+          alert(`Synchronisation error: ${res.reason}`);
+        }
+      }
+    });
+  }
+
+  buttons.push({
+    label: 'Choose Another Folder',
+    primary: false,
+    onClick: () => selectAndAssessFolder({ startIn: parentHandle })
+  });
+
+  buttons.push({
+    label: 'Cancel',
+    primary: false,
+    onClick: closeModal
+  });
+
+  renderModal(
+    isWorkspace ? 'Create Local Folder for Project' : 'Folder Is Not Empty',
+    bodyHtml,
+    buttons
+  );
+
+  const input = document.getElementById('new-local-subfolder-input');
+  if (input) {
+    input.focus();
+    input.select();
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        openOrCreateSubfolder();
+      }
+    });
+  }
+}
+
+function openDifferentProjectFolderModal(dirHandle, assessment, { alreadyLinked = false } = {}) {
+  const currentTitle = escapeSyncHtml(state.currentProject.title);
+  const folderName = escapeSyncHtml(dirHandle.name);
+  const otherTitle = escapeSyncHtml(assessment.otherProjectTitle || 'another project');
+  const suggestedSlug = escapeSyncHtml(assessment.suggestedSubfolderName || slugify(state.currentProject.title));
+
+  const reasonLine = assessment.conflictReason === 'linked-to-other-project'
+    ? `<strong>"${folderName}"</strong> is already linked to <strong>${otherTitle}</strong>.`
+    : `<strong>"${folderName}"</strong> already contains another project: <strong>${otherTitle}</strong> (${escapeSyncHtml(formatAssessmentSummary(assessment))}).`;
+
+  const bodyHtml = `
+    <div style="font-size: 0.9rem; line-height: 1.6; color: var(--text-main);">
+      <div style="padding: 12px; background: var(--danger-light); color: var(--danger-color); border: 1px solid var(--danger-color); border-radius: 6px; margin-bottom: 12px;">
+        <strong>⚠️ Different Project Detected — Overwrite Blocked</strong>
+        <p style="margin: 6px 0 0;">${reasonLine}</p>
+      </div>
+      <p><strong>Nothing on disk has been modified.</strong> <strong>${currentTitle}</strong> needs its own dedicated local folder so <strong>${otherTitle}</strong> is never overwritten.</p>
+      <p style="margin-top: 8px; font-size: 0.85rem; color: var(--text-muted);">
+        <strong>Tip:</strong> Click <strong>Choose / Create a New Folder</strong> below to create a fresh folder such as <code>${suggestedSlug}</code>—or select the parent folder that holds your projects and Manuscript Studio will offer to create <code>${suggestedSlug}/</code> inside it automatically.
+      </p>
+    </div>
+  `;
+
+  const buttons = [
+    {
+      label: '📁 Choose / Create a New Folder (Recommended)',
+      primary: true,
+      onClick: () => selectAndAssessFolder({ startIn: dirHandle })
+    }
+  ];
+
+  if (alreadyLinked) {
+    buttons.push({
+      label: 'Unlink Folder',
+      primary: false,
+      onClick: async () => {
+        await removeDirectoryHandle(state.currentProject.id);
+        await updateFolderSyncStatus();
+        closeModal();
+      }
+    });
+  }
+
+  // Only allow legacy renamed-project override when NOT strictly linked/matched to another known project
+  if (!assessment.strictBlock) {
+    buttons.push({
+      label: 'This Is a Renamed Copy…',
+      primary: false,
+      onClick: () => {
+        if (!confirm(`The folder "${dirHandle.name}" contains a manifest titled "${assessment.otherProjectTitle}", whereas this project is "${state.currentProject.title}".\n\nOnly continue if this folder actually belongs to "${state.currentProject.title}" (for example after renaming it). Continue?`)) {
+          return;
+        }
+        openExistingFolderChoiceModal(dirHandle, assessment, { allowForcePush: true });
+      }
+    });
+  }
+
+  buttons.push({
+    label: 'Cancel',
+    primary: false,
+    onClick: closeModal
+  });
+
+  renderModal('Different Project in Selected Folder', bodyHtml, buttons);
+}
+
+function openExistingFolderChoiceModal(dirHandle, info, { allowForcePush = false } = {}) {
   const titleLine = info.manifestTitle
-    ? `<p style="margin: 6px 0;"><strong>Detected project:</strong> ${safeText(info.manifestTitle)}</p>`
+    ? `<p style="margin: 6px 0;"><strong>Detected project:</strong> ${escapeSyncHtml(info.manifestTitle)}</p>`
     : '';
-  const summaryParts = [];
-  if (info.manuscriptFiles > 0) summaryParts.push(`${info.manuscriptFiles} Manuscript file${info.manuscriptFiles === 1 ? '' : 's'}`);
-  if (info.referenceFiles > 0) summaryParts.push(`${info.referenceFiles} Reference file${info.referenceFiles === 1 ? '' : 's'}`);
-  if (info.hasManifest) summaryParts.push('manuscript.json manifest');
-  const summaryText = summaryParts.length > 0 ? summaryParts.join(', ') : `${info.totalFolders} folder(s)`;
+  const summaryText = formatAssessmentSummary(info);
+  const currentTitle = escapeSyncHtml(state.currentProject.title);
+  const folderName = escapeSyncHtml(dirHandle.name);
 
   const bodyHtml = `
     <div style="font-size: 0.9rem; line-height: 1.6; color: var(--text-main);">
       <div style="padding: 10px 12px; background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 6px; margin-bottom: 12px;">
-        <strong>Existing files detected in "${safeText(dirHandle.name)}"</strong>
+        <strong>Existing files detected in "${folderName}"</strong>
         ${titleLine}
-        <p style="margin: 4px 0 0; font-size: 0.85rem; color: var(--text-muted);">Found: ${safeText(summaryText)}</p>
+        <p style="margin: 4px 0 0; font-size: 0.85rem; color: var(--text-muted);">Found: ${escapeSyncHtml(summaryText)}</p>
       </div>
-      <p><strong>Nothing on disk has been modified yet.</strong> Choose how you would like to synchronise this folder with <strong>${safeText(state.currentProject.title)}</strong>:</p>
+      <p><strong>Nothing on disk has been modified and this folder has not been linked yet.</strong> Choose how you would like to proceed for <strong>${currentTitle}</strong>:</p>
       <ul style="margin: 8px 0 0 18px; font-size: 0.85rem; color: var(--text-muted);">
-        <li><strong>Pull from Disk (Recommended):</strong> Loads the folder's Manuscript and Reference hierarchy into this project (Rubbish is kept untouched).</li>
-        <li><strong>Keep Linked Only:</strong> Links the folder without reading or writing yet.</li>
-        <li><strong>Overwrite Disk:</strong> Replaces the folder's Manuscript and Reference files with this project's current contents.</li>
+        <li><strong>Pull from Disk (Recommended):</strong> Links this folder and loads its Manuscript and Reference hierarchy into <strong>${currentTitle}</strong> (Rubbish is kept untouched).</li>
+        <li><strong>Choose / Create Another Folder:</strong> Leave this folder untouched and pick or create a separate folder for <strong>${currentTitle}</strong>.</li>
+        <li><strong>Overwrite Disk:</strong> Links this folder and replaces its Manuscript and Reference files with <strong>${currentTitle}</strong>'s current contents.</li>
       </ul>
     </div>
   `;
@@ -1651,24 +2088,27 @@ function openExistingFolderChoiceModal(dirHandle, info) {
       label: '⬇️ Pull from Disk (Recommended)',
       primary: true,
       onClick: async () => {
-        if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
+        if (syncDebounceTimer) {
+          clearTimeout(syncDebounceTimer);
+          syncDebounceTimer = null;
+        }
+        await saveDirectoryHandle(state.currentProject.id, dirHandle);
         const res = await pullProjectFromDisk(state.currentProject);
         if (res.success) {
           closeModal();
           await loadProject(state.currentProject.id);
           alert(`Loaded ${res.fileCount} file${res.fileCount === 1 ? '' : 's'} from "${dirHandle.name}".`);
         } else {
+          await removeDirectoryHandle(state.currentProject.id);
+          await updateFolderSyncStatus();
           alert(`Pull error: ${res.reason}`);
         }
       }
     },
     {
-      label: 'Keep Linked Only',
+      label: '📁 Choose / Create Another Folder',
       primary: false,
-      onClick: () => {
-        closeModal();
-        updateFolderSyncStatus();
-      }
+      onClick: () => selectAndAssessFolder({ startIn: dirHandle })
     },
     {
       label: '⬆️ Overwrite Disk',
@@ -1677,24 +2117,23 @@ function openExistingFolderChoiceModal(dirHandle, info) {
         if (!confirm(`Overwrite existing files inside "${dirHandle.name}" with "${state.currentProject.title}"? Existing Manuscript and Reference files on disk that are not in this project will be removed.`)) {
           return;
         }
-        const res = await pushProjectToDisk(state.currentProject);
+        await saveDirectoryHandle(state.currentProject.id, dirHandle);
+        const res = await pushProjectToDisk(state.currentProject, { force: allowForcePush });
         if (res.success) {
           closeModal();
-          updateFolderSyncStatus();
+          await updateFolderSyncStatus();
           alert('Project pushed to disk.');
         } else {
+          await removeDirectoryHandle(state.currentProject.id);
+          await updateFolderSyncStatus();
           alert(`Synchronisation error: ${res.reason}`);
         }
       }
     },
     {
-      label: 'Unlink & Cancel',
+      label: 'Cancel',
       primary: false,
-      onClick: async () => {
-        await removeDirectoryHandle(state.currentProject.id);
-        await updateFolderSyncStatus();
-        closeModal();
-      }
+      onClick: closeModal
     }
   ]);
 }
@@ -1702,12 +2141,16 @@ function openExistingFolderChoiceModal(dirHandle, info) {
 async function openFolderSyncModal() {
   const isSupported = isFileSystemAccessSupported();
   const dirHandle = await getDirectoryHandle(state.currentProject.id);
+  const linkedConflict = dirHandle
+    ? await inspectLinkedFolderConflict(dirHandle, state.currentProject)
+    : null;
+  const projectSlug = slugify(state.currentProject.title);
 
   let bodyHtml = `
     <div style="font-size: 0.9rem; line-height: 1.6; color: var(--text-main);">
       <p>Local Folder Synchronisation mirrors your active project to a local directory as clean, human-readable Markdown (<code>.md</code>) files inside numbered folders, plus a <code>manuscript.json</code> manifest for exact folder titles.</p>
       <div style="margin: 14px 0; padding: 12px; background: var(--bg-secondary); border-radius: 6px; font-family: var(--font-mono); font-size: 0.8rem;">
-        ${state.currentProject.title}/<br>
+        ${escapeSyncHtml(projectSlug)}/<br>
         ├── manuscript.json<br>
         ├── Manuscript/<br>
         │   ├── 01-chapter-one/<br>
@@ -1724,16 +2167,23 @@ async function openFolderSyncModal() {
         ⚠️ The File System Access API is not supported in this browser. You can still use <strong>Import → Import Manuscript Studio Folder</strong> and <strong>Export</strong> in any browser without limits.
       </div>
     `;
+  } else if (dirHandle && linkedConflict) {
+    bodyHtml += `
+      <div style="padding: 12px; background: var(--danger-light); color: var(--danger-color); border: 1px solid var(--danger-color); border-radius: 6px; font-weight: 500; margin-bottom: 12px;">
+        ⚠️ Folder Conflict: <strong>${escapeSyncHtml(dirHandle.name)}</strong> belongs to <strong>${escapeSyncHtml(linkedConflict.otherProjectTitle)}</strong>.
+      </div>
+      <p>Synchronisation for <strong>${escapeSyncHtml(state.currentProject.title)}</strong> is paused so <strong>${escapeSyncHtml(linkedConflict.otherProjectTitle)}</strong> is not overwritten. Choose or create a separate local folder for this project below.</p>
+    `;
   } else if (dirHandle) {
     bodyHtml += `
       <div style="padding: 10px; background: var(--success-light); color: var(--success-color); border-radius: 6px; font-weight: 500; margin-bottom: 12px;">
-        ✓ Linked to local folder: <strong>${dirHandle.name}</strong>
+        ✓ Linked to local folder: <strong>${escapeSyncHtml(dirHandle.name)}</strong>
       </div>
       <p>Changes in your Navigator are automatically written to disk. You can also trigger an immediate push or pull external edits below.</p>
     `;
   } else {
     bodyHtml += `
-      <p>No local directory is currently linked. Choose an empty folder to export to disk, or choose an existing Manuscript Studio folder to pull its files safely without overwriting them.</p>
+      <p><strong>${escapeSyncHtml(state.currentProject.title)}</strong> does not have a local folder linked yet. Select an empty folder (such as <code>${escapeSyncHtml(projectSlug)}</code>), or select a parent folder containing your other projects and Manuscript Studio will offer to create a dedicated subfolder for you without touching other projects.</p>
     `;
   }
 
@@ -1742,7 +2192,22 @@ async function openFolderSyncModal() {
   const buttons = [];
 
   if (isSupported) {
-    if (dirHandle) {
+    if (dirHandle && linkedConflict) {
+      buttons.push({
+        label: '📁 Choose / Create Separate Folder',
+        primary: true,
+        onClick: () => selectAndAssessFolder({ startIn: dirHandle })
+      });
+      buttons.push({
+        label: 'Unlink Folder',
+        primary: false,
+        onClick: async () => {
+          await removeDirectoryHandle(state.currentProject.id);
+          await updateFolderSyncStatus();
+          closeModal();
+        }
+      });
+    } else if (dirHandle) {
       buttons.push({
         label: 'Push Now (Save to Disk)',
         primary: true,
@@ -1751,7 +2216,10 @@ async function openFolderSyncModal() {
           if (res.success) {
             alert('Project successfully synchronised to disk.');
             closeModal();
-            updateFolderSyncStatus();
+            await updateFolderSyncStatus();
+          } else if (res.conflict === 'different-project') {
+            await updateFolderSyncStatus();
+            openDifferentProjectFolderModal(dirHandle, res.assessment, { alreadyLinked: true });
           } else {
             alert(`Synchronisation error: ${res.reason}`);
           }
@@ -1762,7 +2230,10 @@ async function openFolderSyncModal() {
         primary: false,
         onClick: async () => {
           if (confirm('Reload changes from disk? Local Manuscript and Reference items in this project will be updated to match disk (Rubbish is preserved).')) {
-            if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
+            if (syncDebounceTimer) {
+              clearTimeout(syncDebounceTimer);
+              syncDebounceTimer = null;
+            }
             const res = await pullProjectFromDisk(state.currentProject);
             if (res.success) {
               closeModal();
@@ -1775,11 +2246,16 @@ async function openFolderSyncModal() {
         }
       });
       buttons.push({
+        label: 'Change Folder…',
+        primary: false,
+        onClick: () => selectAndAssessFolder({ startIn: dirHandle })
+      });
+      buttons.push({
         label: 'Unlink Folder',
         primary: false,
         onClick: async () => {
           await removeDirectoryHandle(state.currentProject.id);
-          updateFolderSyncStatus();
+          await updateFolderSyncStatus();
           closeModal();
         }
       });
@@ -1787,27 +2263,7 @@ async function openFolderSyncModal() {
       buttons.push({
         label: 'Select & Link Folder',
         primary: true,
-        onClick: async () => {
-          try {
-            if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
-            const pickedHandle = await pickAndLinkDirectory(state.currentProject.id);
-            const info = await inspectDirectoryForManuscript(pickedHandle);
-            await updateFolderSyncStatus();
-
-            if (info.hasExistingContent) {
-              openExistingFolderChoiceModal(pickedHandle, info);
-              return;
-            }
-
-            await pushProjectToDisk(state.currentProject);
-            await updateFolderSyncStatus();
-            closeModal();
-            alert('Folder successfully linked and initialised with manuscript files!');
-          } catch (e) {
-            if (e?.name === 'AbortError') return;
-            alert(e.message);
-          }
-        }
+        onClick: () => selectAndAssessFolder()
       });
     }
   }
@@ -2403,208 +2859,399 @@ function openTypographyModal() {
   updatePreview();
 }
 
-// 6. In-App Documentation & User Guide Modal
-const DOC_FILES = [
-  { key: 'quick', label: '⚡ Quick Start & Shortcuts', file: null, title: 'Manuscript Studio Quick Start' },
-  { key: 'user-guide.md', label: '📘 User Guide', file: 'user-guide.md', title: 'Manuscript Studio User Guide' },
-  { key: 'sync-architecture.md', label: '☁️ Sync & Collaboration', file: 'sync-architecture.md', title: 'Sync & Collaboration Architecture' },
-  { key: 'readme.md', label: '📄 Project Overview', file: 'readme.md', title: 'Manuscript Studio Overview' }
+// 6. Built-In Sectioned Studio Guides (Navigator Root — Read-Only, Never Synced)
+const STUDIO_GUIDES = [
+  { key: 'user-guide.md', icon: '📘', label: 'Complete User Guide', file: 'user-guide.md' },
+  { key: 'github-sync-guide.md', icon: '☁️', label: 'GitHub Sync Guide', file: 'github-sync-guide.md' },
+  { key: 'sync-architecture.md', icon: '🏗️', label: 'Sync Architecture', file: 'sync-architecture.md' }
 ];
-const docMarkdownCache = new Map();
+let studioGuidesLoadPromise = null;
 
-async function loadDocMarkdownFile(filename) {
-  if (docMarkdownCache.has(filename)) {
-    return docMarkdownCache.get(filename);
-  }
-  const res = await fetch(`./${filename}`);
-  if (!res.ok) {
-    throw new Error(`Could not load ${filename} (HTTP ${res.status})`);
-  }
-  const text = await res.text();
-  docMarkdownCache.set(filename, text);
-  return text;
+function ensureSplitScreenVisible() {
+  if (state.splitActive) return;
+  state.splitActive = true;
+  const paneSecondary = document.getElementById('pane-secondary');
+  const splitBtn = document.getElementById('btn-toggle-split');
+  if (paneSecondary) paneSecondary.style.display = 'flex';
+  if (splitBtn) splitBtn.classList.add('active');
+  highlightActivePane();
 }
 
-function getQuickStartHtml() {
-  return `
-    <div style="font-size: 0.92rem; line-height: 1.6; color: var(--text-main);">
-      <!-- Quick Overview -->
-      <div style="padding: 12px 14px; background: var(--accent-light); border-radius: 8px; margin-bottom: 18px; border-left: 4px solid var(--accent-color);">
-        <strong>Manuscript Studio</strong> is a fast, local-first writing environment built for long manuscripts, novels, and non-fiction books. All projects are cached locally in IndexedDB and can sync across PC and phone via <strong>Direct GitHub Sync</strong> or desktop local folders.
-      </div>
+async function loadStudioGuides() {
+  if (state.guidesLoaded) return state.guides;
+  if (studioGuidesLoadPromise) return studioGuidesLoadPromise;
 
-      <!-- Section 1: The Navigator -->
-      <div style="margin-bottom: 18px;">
-        <h4 style="font-size: 1.05rem; margin-bottom: 6px;">1. The Navigator & Project Hierarchy</h4>
-        <ul style="padding-left: 20px; margin-bottom: 8px;">
-          <li><strong>Manuscript:</strong> Holds the parts, chapters, and pages of your book. Only items in Manuscript are included when exporting.</li>
-          <li><strong>Reference:</strong> Outlines, character sheets, world-building lore, timelines, and background notes. Kept separate from your draft but easily viewable side-by-side.</li>
-          <li><strong>Rubbish:</strong> Recoverable holding area for discarded pages. Items can be restored at any time or emptied permanently.</li>
-          <li><strong>Drag-and-Drop:</strong> Drag items up or down to reorder, or drop them directly into folders to nest them.</li>
-          <li><strong>Inline Renaming:</strong> Double-click any title in the Navigator (or click the ✏️ pencil icon) to rename.</li>
-        </ul>
-      </div>
-
-      <hr style="border: 0; border-top: 1px solid var(--border-color); margin: 16px 0;">
-
-      <!-- Section 2: Writing & Split-Screen -->
-      <div style="margin-bottom: 18px;">
-        <h4 style="font-size: 1.05rem; margin-bottom: 6px;">2. Writing, Continuous View & Split Screen</h4>
-        <ul style="padding-left: 20px; margin-bottom: 8px;">
-          <li><strong>Distraction-Free Editor:</strong> Supports Bold, Italic, Headings (H1/H2/H3), Blockquotes, lists, links (<code>Ctrl+K</code>, Markdown <code>[text](https://...)</code>, or automatic <code>https://</code> links), and scene breaks (<code>***</code>). Content is saved automatically as clean Markdown.</li>
-          <li><strong>Continuous View:</strong> Click any Chapter folder or Part folder to view and edit all its child pages stacked vertically in a single continuous canvas.</li>
-          <li><strong>Split-Screen Workspace (<code>Ctrl+\\</code>):</strong> Click the <strong>◫ Split Screen</strong> button in the top bar to open two independent panes side-by-side (e.g. drafting on the left while reading Reference notes on the right).</li>
-        </ul>
-      </div>
-
-      <hr style="border: 0; border-top: 1px solid var(--border-color); margin: 16px 0;">
-
-      <!-- Section 3: Sync, Multi-Device & Import/Export -->
-      <div style="margin-bottom: 18px;">
-        <h4 style="font-size: 1.05rem; margin-bottom: 6px;">3. GitHub Sync, Local Folder Sync & Importers</h4>
-        <ul style="padding-left: 20px; margin-bottom: 8px;">
-          <li><strong>Direct GitHub Sync (PC & Mobile):</strong> Click <strong>☁️ GitHub Sync</strong> in the top bar to push and pull clean Markdown files directly with a GitHub repository on any computer or phone—with conflict protection and branch support for collaborators. See the <a href="#" data-doc-file="sync-architecture.md">Sync &amp; Collaboration</a> tab for full details.</li>
-          <li><strong>Link Local Folder (Desktop):</strong> Click <strong>Link Local Folder</strong> in the top bar to mirror your active project into clean numbered Markdown files on disk (e.g. <code>Manuscript/01-chapter-one/01-page.md</code>) for local Git workflows.</li>
-          <li><strong>File Importer:</strong> Import <code>.md</code> and <code>.txt</code> files with automatic heading splitting, or import entire Scrivener <code>.scriv</code> projects with XML manifest and RTF parsing.</li>
-          <li><strong>Export:</strong> Export your manuscript to <strong>Print / PDF</strong>, <strong>Markdown</strong>, <strong>HTML</strong>, or <strong>Plain Text</strong> with customisable typography and chapter page breaks.</li>
-        </ul>
-      </div>
-
-      <hr style="border: 0; border-top: 1px solid var(--border-color); margin: 16px 0;">
-
-      <!-- Section 4: Storage & File Sizes -->
-      <div style="margin-bottom: 18px;">
-        <h4 style="font-size: 1.05rem; margin-bottom: 6px;">4. File Sizes & Performance (Typical 300-Page Novel)</h4>
-        <ul style="padding-left: 20px; margin-bottom: 8px;">
-          <li><strong>Plain Markdown / IndexedDB:</strong> A 300-page novel (~75,000–90,000 words) takes roughly <strong>450–550 KB</strong> of raw Markdown and <strong>under 1 MB</strong> in IndexedDB (browsers typically allow gigabytes per site).</li>
-          <li><strong>Browser Performance:</strong> Individual pages/chapters (~1,500–4,000 words) edit instantaneously; even a full 90,000-word manuscript in Continuous View uses only a few MB of RAM.</li>
-          <li><strong>GitHub Repository:</strong> Compresses to <strong>~200–250 KB</strong> initially and stays around <strong>2–10 MB</strong> even after 500+ revision commits. See the <a href="#" data-doc-file="sync-architecture.md">Sync &amp; Collaboration</a> tab for the full breakdown.</li>
-        </ul>
-      </div>
-
-      <hr style="border: 0; border-top: 1px solid var(--border-color); margin: 16px 0;">
-
-      <!-- Section 5: Keyboard Shortcuts -->
-      <div>
-        <h4 style="font-size: 1.05rem; margin-bottom: 8px;">5. Keyboard Shortcuts</h4>
-        <div class="doc-table-wrap">
-          <table class="doc-table">
-            <thead>
-              <tr>
-                <th>Action</th>
-                <th>Shortcut</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr><td>Add New Page</td><td><code>Ctrl + N</code> (or <code>Cmd + N</code>)</td></tr>
-              <tr><td>Toggle Split-Screen</td><td><code>Ctrl + \\</code> (or <code>Cmd + \\</code>)</td></tr>
-              <tr><td>Bold / Italic / Underline</td><td><code>Ctrl + B</code> / <code>Ctrl + I</code> / <code>Ctrl + U</code></td></tr>
-              <tr><td>Insert / Edit Link</td><td><code>Ctrl + K</code> (or <code>Cmd + K</code>)</td></tr>
-              <tr><td>Headings (H1 / H2 / H3)</td><td><code>Ctrl + 1</code> / <code>Ctrl + 2</code> / <code>Ctrl + 3</code></td></tr>
-              <tr><td>Increase / Decrease Font Size</td><td><code>Ctrl + =</code> / <code>Ctrl + -</code></td></tr>
-              <tr><td>Force Immediate Save</td><td><code>Ctrl + S</code></td></tr>
-              <tr><td>Open Documentation &amp; Help</td><td><code>F1</code></td></tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-  `;
-}
-
-function openHelpModal(initialTab = 'quick') {
-  let activeTabKey = DOC_FILES.some(d => d.key === initialTab) ? initialTab : 'quick';
-
-  const tabsHtml = DOC_FILES.map(doc => `
-    <button type="button" class="doc-tab-btn ${doc.key === activeTabKey ? 'active' : ''}" data-doc-tab="${doc.key}">
-      ${doc.label}
-    </button>
-  `).join('');
-
-  const bodyHtml = `
-    <div>
-      <div class="doc-tabs" id="doc-tabs-bar">${tabsHtml}</div>
-      <div class="doc-viewer" id="doc-viewer-content">Loading documentation…</div>
-    </div>
-  `;
-
-  renderModal('Documentation & User Guide', bodyHtml, [
-    {
-      label: 'Save Doc to Reference',
-      primary: false,
-      onClick: async () => {
-        const activeMeta = DOC_FILES.find(d => d.key === activeTabKey) || DOC_FILES[1];
-        const targetFile = activeMeta.file || 'user-guide.md';
-        const targetTitle = activeMeta.file ? activeMeta.title : 'Manuscript Studio User Guide';
+  studioGuidesLoadPromise = (async () => {
+    const loaded = await Promise.all(
+      STUDIO_GUIDES.map(async (meta) => {
         try {
-          const mdContent = await loadDocMarkdownFile(targetFile);
-          const guideDoc = await createItem({
-            projectId: state.currentProject.id,
-            parentId: null,
-            rootType: 'reference',
-            type: 'document',
-            title: targetTitle,
-            content: mdContent
+          const res = await fetch(`./${meta.file}`);
+          if (!res.ok) {
+            throw new Error(`HTTP ${res.status}`);
+          }
+          const md = await res.text();
+          const parsed = splitMarkdownIntoGuideSections(md, {
+            docKey: meta.key,
+            fallbackTitle: meta.label
           });
-          await refreshNavigatorItems();
-          selectItem(guideDoc.id, state.activePaneTarget);
-          closeModal();
-          alert(`Added "${targetTitle}" to your Reference section for side-by-side viewing.`);
+          return {
+            ...parsed,
+            icon: meta.icon,
+            label: meta.label,
+            file: meta.file,
+            loadError: null
+          };
         } catch (err) {
-          alert(`Could not load ${targetFile}: ${err.message}`);
+          return {
+            id: `guide:${meta.key}`,
+            docKey: meta.key,
+            title: meta.label,
+            label: meta.label,
+            icon: meta.icon,
+            file: meta.file,
+            intro: '',
+            fullMarkdown: '',
+            sections: [],
+            searchText: meta.label.toLowerCase(),
+            loadError: err?.message || 'Unable to load guide file'
+          };
         }
-      }
-    },
-    {
-      label: 'Close',
-      primary: true,
-      onClick: closeModal
+      })
+    );
+
+    state.guides = loaded;
+    state.guidesLoaded = true;
+
+    const countEl = document.getElementById('count-guides');
+    if (countEl) countEl.textContent = String(loaded.length);
+
+    renderGuidesTree(state.searchQuery.toLowerCase().trim());
+    return loaded;
+  })();
+
+  return studioGuidesLoadPromise;
+}
+
+function renderGuidesTree(query = '') {
+  const sectionEl = document.getElementById('root-section-guides');
+  const containerEl = document.getElementById('tree-guides');
+  if (!sectionEl || !containerEl) return;
+
+  sectionEl.style.display = state.guidesHidden ? 'none' : '';
+  if (state.guidesHidden) return;
+
+  containerEl.innerHTML = '';
+
+  const isGuideIdSelected = (id) =>
+    state.selectedItemId === id || (state.splitActive && state.secondaryItemId === id);
+
+  for (const guide of state.guides) {
+    const matchingSections = query
+      ? guide.sections.filter(s => s.searchText.includes(query))
+      : guide.sections;
+
+    const guideTitleMatches = !query || guide.label.toLowerCase().includes(query) || guide.title.toLowerCase().includes(query);
+    if (query && !guideTitleMatches && matchingSections.length === 0) {
+      continue;
     }
-  ], { wide: true });
 
-  const viewerEl = document.getElementById('doc-viewer-content');
-  const tabBtns = document.querySelectorAll('[data-doc-tab]');
+    const sectionsToShow = query && !guideTitleMatches ? matchingSections : guide.sections;
+    const isExpanded = Boolean(query) || state.expandedGuideKeys.has(guide.docKey);
+    const hasSections = sectionsToShow.length > 0;
 
-  const activateTab = async (tabKey) => {
-    activeTabKey = DOC_FILES.some(d => d.key === tabKey) ? tabKey : 'quick';
-    tabBtns.forEach(btn => {
-      btn.classList.toggle('active', btn.getAttribute('data-doc-tab') === activeTabKey);
+    const li = document.createElement('li');
+    li.className = 'navigator-item navigator-guide-item';
+    li.setAttribute('data-id', guide.id);
+    li.setAttribute('draggable', 'false');
+
+    const row = document.createElement('div');
+    row.className = `navigator-item-row ${isGuideIdSelected(guide.id) ? 'selected' : ''}`;
+    row.style.paddingLeft = '10px';
+
+    const chevron = document.createElement('span');
+    chevron.className = `navigator-chevron ${hasSections ? (isExpanded ? 'expanded' : '') : 'hidden'}`;
+    chevron.textContent = '▶';
+    chevron.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (state.expandedGuideKeys.has(guide.docKey)) {
+        state.expandedGuideKeys.delete(guide.docKey);
+      } else {
+        state.expandedGuideKeys.add(guide.docKey);
+      }
+      renderGuidesTree(query);
     });
 
-    const meta = DOC_FILES.find(d => d.key === activeTabKey);
-    if (!meta || !meta.file) {
-      viewerEl.innerHTML = getQuickStartHtml();
-      return;
+    const icon = document.createElement('span');
+    icon.className = 'navigator-item-icon';
+    icon.textContent = guide.icon;
+
+    const title = document.createElement('span');
+    title.className = 'navigator-item-title';
+    title.textContent = guide.label;
+    title.title = `${guide.title} (${guide.sections.length} sections)`;
+
+    const actions = document.createElement('div');
+    actions.className = 'navigator-item-actions';
+
+    const splitBtn = document.createElement('button');
+    splitBtn.className = 'navigator-item-action-btn';
+    splitBtn.title = 'Open full guide in Split Screen';
+    splitBtn.textContent = '◫';
+    splitBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      state.expandedGuideKeys.add(guide.docKey);
+      selectGuide(guide.docKey, null, 'secondary');
+    });
+    actions.appendChild(splitBtn);
+
+    row.appendChild(chevron);
+    row.appendChild(icon);
+    row.appendChild(title);
+    row.appendChild(actions);
+
+    row.addEventListener('click', () => {
+      state.expandedGuideKeys.add(guide.docKey);
+      selectGuide(guide.docKey, null, state.activePaneTarget);
+    });
+
+    li.appendChild(row);
+
+    if (hasSections && isExpanded) {
+      const subList = document.createElement('ul');
+      subList.className = 'navigator-node-list';
+
+      for (const sec of sectionsToShow) {
+        const secLi = document.createElement('li');
+        secLi.className = 'navigator-item navigator-guide-section';
+        secLi.setAttribute('data-id', sec.id);
+        secLi.setAttribute('draggable', 'false');
+
+        const secRow = document.createElement('div');
+        secRow.className = `navigator-item-row ${isGuideIdSelected(sec.id) ? 'selected' : ''}`;
+        secRow.style.paddingLeft = '26px';
+
+        const spacer = document.createElement('span');
+        spacer.className = 'navigator-chevron hidden';
+        spacer.textContent = '▶';
+
+        const secIcon = document.createElement('span');
+        secIcon.className = 'navigator-item-icon';
+        secIcon.textContent = '📖';
+
+        const secTitle = document.createElement('span');
+        secTitle.className = 'navigator-item-title';
+        secTitle.textContent = sec.title;
+        secTitle.title = `${guide.label} — ${sec.title}`;
+
+        const secActions = document.createElement('div');
+        secActions.className = 'navigator-item-actions';
+
+        const secSplitBtn = document.createElement('button');
+        secSplitBtn.className = 'navigator-item-action-btn';
+        secSplitBtn.title = 'Open section in Split Screen';
+        secSplitBtn.textContent = '◫';
+        secSplitBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          selectGuide(guide.docKey, sec.index, 'secondary');
+        });
+        secActions.appendChild(secSplitBtn);
+
+        secRow.appendChild(spacer);
+        secRow.appendChild(secIcon);
+        secRow.appendChild(secTitle);
+        secRow.appendChild(secActions);
+
+        secRow.addEventListener('click', () => {
+          selectGuide(guide.docKey, sec.index, state.activePaneTarget);
+        });
+
+        secLi.appendChild(secRow);
+        subList.appendChild(secLi);
+      }
+
+      li.appendChild(subList);
     }
 
-    viewerEl.innerHTML = `<p style="color: var(--text-muted);">Loading <code>${meta.file}</code>…</p>`;
-    try {
-      const md = await loadDocMarkdownFile(meta.file);
-      viewerEl.innerHTML = renderDocMarkdown(md);
-    } catch (err) {
-      viewerEl.innerHTML = `
-        <div style="padding: 12px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-primary);">
-          <p><strong>Could not load <code>${meta.file}</code> automatically.</strong></p>
-          <p style="font-size: 0.85rem; color: var(--text-muted);">Serve Manuscript Studio over a local HTTP server (e.g. <code>python3 -m http.server 8080</code>) or GitHub Pages so bundled Markdown docs can be loaded offline and displayed here.</p>
+    containerEl.appendChild(li);
+  }
+}
+
+async function selectGuide(docKey, sectionIndex = null, targetPane = 'primary') {
+  if (!state.guidesLoaded) {
+    await loadStudioGuides();
+  }
+
+  const guide = state.guides.find(g => g.docKey === docKey) || state.guides[0];
+  if (!guide) return;
+
+  if (targetPane === 'secondary') {
+    ensureSplitScreenVisible();
+  }
+
+  const editor = targetPane === 'primary' ? primaryEditor : secondaryEditor;
+  if (editor && editor.saveTimeout) {
+    editor.saveNow();
+  }
+
+  const validIndex =
+    typeof sectionIndex === 'number' &&
+    sectionIndex >= 0 &&
+    sectionIndex < guide.sections.length
+      ? sectionIndex
+      : null;
+
+  const section = validIndex !== null ? guide.sections[validIndex] : null;
+  const activeId = section ? section.id : guide.id;
+
+  if (targetPane === 'primary') {
+    state.selectedItemId = activeId;
+  } else {
+    state.secondaryItemId = activeId;
+  }
+
+  const iconEl = document.getElementById(`${targetPane}-item-icon`);
+  const titleEl = document.getElementById(`${targetPane}-item-title`);
+  const modeBadgeEl = document.getElementById(`${targetPane}-pane-mode`);
+  const statsEl = document.getElementById(`${targetPane}-pane-stats`);
+
+  if (iconEl) iconEl.textContent = guide.icon;
+  if (titleEl) titleEl.textContent = section ? section.title : guide.label;
+  if (modeBadgeEl) modeBadgeEl.textContent = 'Guide · Read-Only';
+  if (statsEl) {
+    statsEl.textContent = section
+      ? `${guide.label} · ${validIndex + 1} / ${guide.sections.length}`
+      : `${guide.sections.length} ${guide.sections.length === 1 ? 'section' : 'sections'}`;
+  }
+
+  if (targetPane === 'primary') {
+    const activePageEl = document.getElementById('stat-active-page');
+    const activeSecEl = document.getElementById('stat-active-section');
+    if (activePageEl) activePageEl.textContent = 'Guide';
+    if (activeSecEl) activeSecEl.textContent = 'Read-only';
+  }
+
+  let bodyHtml = '';
+  if (guide.loadError) {
+    bodyHtml = `
+      <div class="doc-viewer">
+        <h1>${escapeSyncHtml(guide.label)}</h1>
+        <div style="padding: 12px 14px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-secondary);">
+          <p><strong>Could not load <code>${escapeSyncHtml(guide.file)}</code> automatically.</strong></p>
+          <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 0;">Serve Manuscript Studio over a local HTTP server (e.g. <code>python3 -m http.server 8080</code>) or GitHub Pages so built-in Markdown guides can be loaded and cached offline.</p>
+        </div>
+      </div>
+    `;
+  } else {
+    const showSideBySideBtn = targetPane === 'primary' && !state.splitActive && window.innerWidth > 900;
+    const bannerActions = [];
+    if (section) {
+      bannerActions.push('<button type="button" class="nav-btn" data-guide-action="full" style="padding: 4px 8px; font-size: 0.78rem;">View Full Guide</button>');
+    }
+    if (showSideBySideBtn) {
+      bannerActions.push('<button type="button" class="nav-btn" data-guide-action="split" style="padding: 4px 8px; font-size: 0.78rem;">◫ Open Side-by-Side</button>');
+    }
+
+    const introCallout = section && validIndex === 0 && guide.intro
+      ? `<div class="doc-viewer" style="margin-bottom: 16px;">${renderDocMarkdown(guide.intro)}</div>`
+      : '';
+
+    const renderedBody = section
+      ? renderDocMarkdown(section.markdown)
+      : renderDocMarkdown(guide.fullMarkdown);
+
+    let navHtml = '';
+    if (section && guide.sections.length > 1) {
+      const prevSec = validIndex > 0 ? guide.sections[validIndex - 1] : null;
+      const nextSec = validIndex < guide.sections.length - 1 ? guide.sections[validIndex + 1] : null;
+      navHtml = `
+        <div class="guide-section-nav">
+          ${prevSec
+            ? `<button type="button" class="guide-section-nav-btn" data-guide-nav="${prevSec.index}">← <span>${escapeSyncHtml(prevSec.title)}</span></button>`
+            : '<span></span>'}
+          ${nextSec
+            ? `<button type="button" class="guide-section-nav-btn" data-guide-nav="${nextSec.index}"><span>${escapeSyncHtml(nextSec.title)}</span> →</button>`
+            : '<span></span>'}
         </div>
       `;
     }
-  };
 
-  tabBtns.forEach(btn => {
-    btn.addEventListener('click', () => {
-      activateTab(btn.getAttribute('data-doc-tab'));
+    bodyHtml = `
+      <div class="guide-pane-banner">
+        <div class="guide-pane-banner-meta">
+          <span class="guide-readonly-pill">${escapeSyncHtml(guide.label)}</span>
+          <span>Read-only · Never exported or synced to your book</span>
+        </div>
+        ${bannerActions.length ? `<div class="guide-pane-actions">${bannerActions.join('')}</div>` : ''}
+      </div>
+      ${introCallout}
+      <div class="doc-viewer">${renderedBody}</div>
+      ${navHtml}
+    `;
+  }
+
+  editor.loadReadOnlyView(bodyHtml);
+
+  // Bind guide actions & cross-doc links inside the rendered canvas
+  const canvasEl = editor.containerEl;
+  canvasEl.querySelectorAll('a[data-doc-file]').forEach(link => {
+    link.addEventListener('click', (e) => {
+      e.preventDefault();
+      const targetDoc = link.getAttribute('data-doc-file');
+      if (targetDoc) {
+        state.expandedGuideKeys.add(targetDoc);
+        selectGuide(targetDoc, null, targetPane);
+      }
     });
   });
 
-  // Intercept internal cross-doc links like [sync-architecture.md](sync-architecture.md)
-  viewerEl.addEventListener('click', (e) => {
-    const docLink = e.target.closest('a[data-doc-file]');
-    if (docLink) {
-      e.preventDefault();
-      activateTab(docLink.getAttribute('data-doc-file'));
-    }
+  canvasEl.querySelectorAll('[data-guide-nav]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const nextIdx = parseInt(btn.getAttribute('data-guide-nav'), 10);
+      if (!Number.isNaN(nextIdx)) {
+        selectGuide(guide.docKey, nextIdx, targetPane);
+      }
+    });
   });
 
-  activateTab(activeTabKey);
+  const fullBtn = canvasEl.querySelector('[data-guide-action="full"]');
+  if (fullBtn) {
+    fullBtn.addEventListener('click', () => {
+      selectGuide(guide.docKey, null, targetPane);
+    });
+  }
+
+  const splitSideBtn = canvasEl.querySelector('[data-guide-action="split"]');
+  if (splitSideBtn) {
+    splitSideBtn.addEventListener('click', async () => {
+      await selectGuide(guide.docKey, validIndex, 'secondary');
+      // Restore the user's manuscript document in the left pane
+      const fallbackDoc =
+        (state.lastDocumentItemId && state.allItems.find(i => i.id === state.lastDocumentItemId)) ||
+        collectDescendantDocuments(null, 'manuscript')[0] ||
+        state.allItems.find(i => i.type === 'document');
+      if (fallbackDoc) {
+        await selectItem(fallbackDoc.id, 'primary');
+      }
+    });
+  }
+
+  renderNavigatorTree();
+}
+
+async function openGuideInWorkspace(docKey = 'user-guide.md', sectionIndex = 0) {
+  // Always ensure the Guides root is visible and expanded
+  state.guidesHidden = false;
+  localStorage.setItem('manuscript_guides_hidden', 'false');
+
+  const guidesList = document.getElementById('tree-guides');
+  const guidesChevron = document.getElementById('chevron-guides');
+  if (guidesList) guidesList.style.display = 'block';
+  if (guidesChevron) guidesChevron.classList.add('expanded');
+
+  state.expandedGuideKeys.add(docKey);
+  await loadStudioGuides();
+
+  // On desktop, open side-by-side in Split Screen so the manuscript stays untouched on the left
+  const targetPane = window.innerWidth > 900 ? 'secondary' : 'primary';
+  await selectGuide(docKey, sectionIndex, targetPane);
 }

@@ -4,15 +4,27 @@
 
 import assert from 'node:assert';
 import fs from 'node:fs';
-import { markdownToHtml, calculateWordCount, calculateStats, sanitizeUrl, normaliseInputUrl, renderDocMarkdown, applyMarkdownCommand } from './editor.js';
+import {
+  markdownToHtml,
+  calculateWordCount,
+  calculateStats,
+  sanitizeUrl,
+  normaliseInputUrl,
+  renderDocMarkdown,
+  splitMarkdownIntoGuideSections,
+  applyMarkdownCommand
+} from './editor.js';
 import { rtfToMarkdown, parseMarkdownToTree, parseManuscriptFolderFiles, importProjectFromJson } from './importer.js';
 import {
   slugify,
+  sanitiseFolderName,
   formatDiskFrontMatter,
   parseDiskFrontMatter,
   buildDiskManifest,
   inspectDirectoryForManuscript,
+  assessDirectoryForProject,
   writeProjectToDirectoryHandle,
+  safeWriteProjectToDirectoryHandle,
   readTreesFromDirectory
 } from './fs-sync.js';
 import {
@@ -198,9 +210,12 @@ console.log('✓ Direct GitHub Sync tests passed');
 // 7b. Local Folder Sync (manifest, inspection, write/read round-trip)
 function createMockDirHandle(name = 'root') {
   const map = new Map();
-  return {
+  const handle = {
     kind: 'directory',
     name,
+    async isSameEntry(other) {
+      return other === handle;
+    },
     async getDirectoryHandle(childName, opts = {}) {
       if (map.has(childName) && map.get(childName).kind === 'directory') {
         return map.get(childName);
@@ -245,6 +260,7 @@ function createMockDirHandle(name = 'root') {
       }
     }
   };
+  return handle;
 }
 
 const emptyMockDir = createMockDirHandle('empty-folder');
@@ -275,6 +291,7 @@ const diskItems = [
 ];
 
 const diskManifest = buildDiskManifest(diskProject, diskItems);
+assert.strictEqual(diskManifest.projectId, 'p_disk', 'Manifest must record projectId');
 assert.strictEqual(diskManifest.folders['Manuscript/01-tax/01-tax-audit-accounting'], 'Tax, Audit & Accounting');
 assert.strictEqual(diskManifest.folders['Reference/01-outline-tracker'], 'Outline & Tracker');
 
@@ -284,6 +301,7 @@ await writeProjectToDirectoryHandle(populatedMockDir, diskProject, diskItems);
 const populatedInspect = await inspectDirectoryForManuscript(populatedMockDir);
 assert.strictEqual(populatedInspect.hasExistingContent, true, 'Populated folder must report existing content');
 assert.strictEqual(populatedInspect.hasManifest, true);
+assert.strictEqual(populatedInspect.manifestProjectId, 'p_disk');
 assert.strictEqual(populatedInspect.manifestTitle, 'Croner-i Product & Service Library');
 assert.strictEqual(populatedInspect.manuscriptFiles, 1);
 assert.strictEqual(populatedInspect.referenceFiles, 1);
@@ -298,6 +316,121 @@ assert.strictEqual(pulledFromDisk.manuscript[0].children[0].children[0].synopsis
 assert.strictEqual(pulledFromDisk.reference[0].title, 'Outline & Tracker');
 assert.strictEqual(pulledFromDisk.fileCount, 2);
 console.log('✓ Local Folder Sync (manifest, inspection & round-trip) tests passed');
+
+// 7b-ii. Multi-project folder protection, workspace detection & safe push guard
+assert.strictEqual(sanitiseFolderName('My Second Book / Draft 1'), 'My-Second-Book-Draft-1');
+assert.strictEqual(sanitiseFolderName('..', 'Fallback Book'), 'fallback-book');
+assert.strictEqual(sanitiseFolderName('.hidden-folder', 'Visible'), 'hidden-folder');
+
+const secondProject = { id: 'p_second', title: 'Second Novel', author: 'L. Author', settings: {} };
+const secondItems = [
+  { id: 'sf1', parent_id: null, root_type: 'manuscript', type: 'folder', title: 'Chapter 1', sort_order: 0 },
+  { id: 'sd1', parent_id: 'sf1', root_type: 'manuscript', type: 'document', title: 'Opening', content: 'Brand new novel text.', sort_order: 0 }
+];
+const knownIds = new Set(['p_disk', 'p_second']);
+
+// 1. Swapping to Project B and targeting Project A's folder must be blocked & leave Project A untouched
+const mismatchAssess = await assessDirectoryForProject(populatedMockDir, secondProject, {
+  otherLinks: [{ projectId: 'p_disk', title: diskProject.title, handle: populatedMockDir }],
+  allProjectIds: knownIds
+});
+assert.strictEqual(mismatchAssess.matchStatus, 'different-project');
+assert.strictEqual(mismatchAssess.conflictReason, 'linked-to-other-project');
+assert.strictEqual(mismatchAssess.strictBlock, true);
+assert.strictEqual(mismatchAssess.otherProjectTitle, 'Croner-i Product & Service Library');
+
+const blockedPush = await safeWriteProjectToDirectoryHandle(populatedMockDir, secondProject, secondItems, {
+  otherLinks: [{ projectId: 'p_disk', title: diskProject.title, handle: populatedMockDir }],
+  allProjectIds: knownIds
+});
+assert.strictEqual(blockedPush.success, false, 'Pushing Project B into Project A folder must be blocked');
+assert.strictEqual(blockedPush.conflict, 'different-project');
+const verifyUnchanged = await readTreesFromDirectory(populatedMockDir);
+assert.strictEqual(verifyUnchanged.manifest.title, 'Croner-i Product & Service Library', 'Project A manifest must remain intact');
+assert.strictEqual(verifyUnchanged.manuscript[0].title, 'Tax', 'Project A files must not be overwritten');
+
+// 2. Even if Project A was unlinked, manifest.projectId mismatch must still strictly block Project B
+const unlinkedMismatch = await assessDirectoryForProject(populatedMockDir, secondProject, {
+  otherLinks: [],
+  allProjectIds: knownIds
+});
+assert.strictEqual(unlinkedMismatch.matchStatus, 'different-project');
+assert.strictEqual(unlinkedMismatch.conflictReason, 'manifest-project-id-mismatch');
+assert.strictEqual(unlinkedMismatch.strictBlock, true);
+
+// 3. Same project after renaming still matches by projectId (no false positive!)
+const renamedDiskProject = { ...diskProject, title: 'Croner-i Renamed Library' };
+const renamedAssess = await assessDirectoryForProject(populatedMockDir, renamedDiskProject, {
+  otherLinks: [],
+  allProjectIds: knownIds
+});
+assert.strictEqual(renamedAssess.matchStatus, 'same-project', 'Renaming the same project must still match by projectId');
+
+// 4. Legacy manifest without projectId and different title blocks with non-strict warning
+const legacyDir = createMockDirHandle('legacy-book');
+const legacyManifestFh = await legacyDir.getFileHandle('manuscript.json', { create: true });
+const legacyW = await legacyManifestFh.createWritable();
+await legacyW.write(JSON.stringify({ formatVersion: 1, title: 'First Book', folders: {} }));
+await legacyW.close();
+const legacyAssess = await assessDirectoryForProject(legacyDir, secondProject, {
+  otherLinks: [],
+  allProjectIds: knownIds
+});
+assert.strictEqual(legacyAssess.matchStatus, 'different-project');
+assert.strictEqual(legacyAssess.conflictReason, 'manifest-title-mismatch');
+assert.strictEqual(legacyAssess.strictBlock, false);
+
+// 5. Same novel synced from a second computer (unknown external projectId, matching title) matches as same-project
+const secondPcProject = { id: 'p_pc2', title: 'Croner-i Product & Service Library', author: 'Croner-i', settings: {} };
+const secondPcAssess = await assessDirectoryForProject(populatedMockDir, secondPcProject, {
+  otherLinks: [],
+  allProjectIds: new Set(['p_pc2'])
+});
+assert.strictEqual(secondPcAssess.matchStatus, 'same-project', 'Same title with external projectId from another PC should be recognised');
+
+// 6. Parent workspace containing sibling project folder is detected as parent-workspace & suggests subfolder
+const workspaceRoot = createMockDirHandle('my-books');
+const siblingDir = await workspaceRoot.getDirectoryHandle('croneri-services', { create: true });
+await writeProjectToDirectoryHandle(siblingDir, diskProject, diskItems);
+const workspaceAssess = await assessDirectoryForProject(workspaceRoot, secondProject, {
+  otherLinks: [{ projectId: 'p_disk', title: diskProject.title, handle: siblingDir }],
+  allProjectIds: knownIds
+});
+assert.strictEqual(workspaceAssess.matchStatus, 'parent-workspace');
+assert.deepStrictEqual(workspaceAssess.siblingProjects, ['croneri-services']);
+assert.strictEqual(workspaceAssess.suggestedSubfolderName, 'second-novel');
+assert.strictEqual(workspaceAssess.suggestedSubfolderExists, false);
+
+// Creating the suggested subfolder for Project B keeps Project A's sibling folder untouched
+const secondSubDir = await workspaceRoot.getDirectoryHandle(workspaceAssess.suggestedSubfolderName, { create: true });
+const subPush = await safeWriteProjectToDirectoryHandle(secondSubDir, secondProject, secondItems, {
+  otherLinks: [{ projectId: 'p_disk', title: diskProject.title, handle: siblingDir }],
+  allProjectIds: knownIds
+});
+assert.strictEqual(subPush.success, true);
+assert.strictEqual((await readTreesFromDirectory(secondSubDir)).manifest.title, 'Second Novel');
+assert.strictEqual((await readTreesFromDirectory(siblingDir)).manifest.title, 'Croner-i Product & Service Library');
+
+// 7. Non-empty folder with unrelated files is detected as non-empty-other; empty folder (or .git only) is empty
+const miscDir = createMockDirHandle('documents');
+const noteFh = await miscDir.getFileHandle('notes.txt', { create: true });
+const noteW = await noteFh.createWritable();
+await noteW.write('hello');
+await noteW.close();
+const miscAssess = await assessDirectoryForProject(miscDir, secondProject, {
+  otherLinks: [],
+  allProjectIds: knownIds
+});
+assert.strictEqual(miscAssess.matchStatus, 'non-empty-other');
+
+const freshGitDir = createMockDirHandle('fresh-git-repo');
+await freshGitDir.getDirectoryHandle('.git', { create: true });
+const freshGitAssess = await assessDirectoryForProject(freshGitDir, secondProject, {
+  otherLinks: [],
+  allProjectIds: knownIds
+});
+assert.strictEqual(freshGitAssess.matchStatus, 'empty', 'Folder with only hidden .git metadata should be treated as empty');
+console.log('✓ Multi-project local folder protection & workspace detection tests passed');
 
 // 7c. Local Manuscript Studio Folder importer tests
 const folderUploadMap = new Map([
@@ -342,17 +475,59 @@ await assert.rejects(
 console.log('✓ Manuscript Studio Folder importer tests passed');
 
 // 8. Bundled Markdown documentation renderer tests
-for (const docFile of ['user-guide.md', 'sync-architecture.md', 'readme.md']) {
+for (const docFile of ['github-sync-guide.md', 'user-guide.md', 'sync-architecture.md', 'readme.md']) {
   const rawDoc = fs.readFileSync(new URL(`./${docFile}`, import.meta.url), 'utf8');
   const rendered = renderDocMarkdown(rawDoc);
   assert(rendered.includes('<h1>'), `${docFile} should render H1 heading`);
-  if (docFile === 'sync-architecture.md' || docFile === 'user-guide.md') {
+  if (docFile === 'github-sync-guide.md' || docFile === 'sync-architecture.md' || docFile === 'user-guide.md') {
     assert(rendered.includes('<table class="doc-table">'), `${docFile} should render Markdown tables`);
   }
+  if (docFile === 'github-sync-guide.md') {
+    assert(rendered.includes('data-doc-file="user-guide.md"'), 'Cross-doc link to user-guide.md missing in github-sync-guide.md');
+    assert(rendered.includes('data-doc-file="sync-architecture.md"'), 'Cross-doc link to sync-architecture.md missing in github-sync-guide.md');
+    assert(rendered.includes('<pre><code>'), 'Fenced diagram block missing in github-sync-guide.md');
+  }
   if (docFile === 'user-guide.md') {
+    assert(rendered.includes('data-doc-file="github-sync-guide.md"'), 'Cross-doc link to github-sync-guide.md missing');
     assert(rendered.includes('data-doc-file="sync-architecture.md"'), 'Cross-doc link to sync-architecture.md missing');
     assert(rendered.includes('<pre><code>'), 'Fenced code block missing in user-guide.md');
   }
 }
-console.log('✓ Bundled Markdown documentation tests passed');
+
+// 9. Built-in Studio Guides Markdown section splitter tests
+const userGuideMd = fs.readFileSync(new URL('./user-guide.md', import.meta.url), 'utf8');
+const splitUserGuide = splitMarkdownIntoGuideSections(userGuideMd, {
+  docKey: 'user-guide.md',
+  fallbackTitle: 'Complete User Guide'
+});
+assert.strictEqual(splitUserGuide.docKey, 'user-guide.md');
+assert.strictEqual(splitUserGuide.sections.length, 8, 'user-guide.md should split into 8 sections');
+assert.strictEqual(splitUserGuide.sections[0].id, 'guide:user-guide.md:0');
+assert(splitUserGuide.sections[0].title.includes('Quick Start'), 'First user-guide section should be Quick Start');
+assert(splitUserGuide.intro.includes('Manuscript Studio'), 'user-guide intro should be preserved');
+
+const ghGuideMd = fs.readFileSync(new URL('./github-sync-guide.md', import.meta.url), 'utf8');
+const splitGhGuide = splitMarkdownIntoGuideSections(ghGuideMd, {
+  docKey: 'github-sync-guide.md',
+  fallbackTitle: 'GitHub Sync Guide'
+});
+assert.strictEqual(splitGhGuide.sections.length, 8, 'github-sync-guide.md should split into 8 sections');
+assert(splitGhGuide.sections[1].title.includes('Branches'), 'Second GitHub guide section should cover Branches');
+assert(splitGhGuide.sections[4].title.includes('Merging'), 'Fifth GitHub guide section should cover Merging');
+assert(!splitGhGuide.sections[0].markdown.endsWith('---'), 'Trailing horizontal rule should be trimmed from guide sections');
+
+const fencedEdgeCase = splitMarkdownIntoGuideSections(
+  '# Sample\n\nIntro line\n\n## Section One\n\n```\n## Not A Heading Inside Code\n```\n\nStill section one.\n\n## Section Two\n\nDone.',
+  { docKey: 'sample.md', fallbackTitle: 'Sample' }
+);
+assert.strictEqual(fencedEdgeCase.sections.length, 2, 'Headings inside fenced code blocks must not split sections');
+assert(fencedEdgeCase.sections[0].markdown.includes('## Not A Heading Inside Code'));
+
+const noH2Fallback = splitMarkdownIntoGuideSections('# Only Title\n\nJust a paragraph.', {
+  docKey: 'flat.md',
+  fallbackTitle: 'Flat'
+});
+assert.strictEqual(noH2Fallback.sections.length, 1, 'Docs without ## headings should fall back to one section');
+
+console.log('✓ Bundled Markdown documentation & guide section splitter tests passed');
 console.log('--- ALL UNIT TESTS COMPLETED SUCCESSFULLY ---');

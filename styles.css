@@ -841,6 +841,12 @@ html, body {
   color: var(--accent-color);
 }
 
+.status-badge.conflict {
+  background: var(--danger-light);
+  color: var(--danger-color);
+  font-weight: 600;
+}
+
 /* Modals */
 .modal-overlay {
   position: fixed;
@@ -970,6 +976,102 @@ html, body {
 .doc-table th {
   background: var(--bg-secondary);
   font-weight: 600;
+}
+
+/* Built-In Navigator Guides Section & Read-Only Reader */
+.navigator-guides-section {
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-color);
+}
+
+.writing-canvas.guide-read-only-mode {
+  font-family: var(--font-ui);
+  font-size: var(--font-size-ui);
+  line-height: 1.65;
+  cursor: default;
+}
+
+.writing-canvas.guide-read-only-mode p {
+  text-indent: 0;
+  margin-bottom: 12px;
+}
+
+.guide-pane-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 14px;
+  margin-bottom: 20px;
+  border-radius: 8px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.guide-pane-banner-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.guide-readonly-pill {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: var(--accent-light);
+  color: var(--accent-color);
+  font-weight: 600;
+  font-size: 0.74rem;
+}
+
+.guide-pane-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.guide-section-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 28px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-color);
+}
+
+.guide-section-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  color: var(--text-main);
+  font-family: var(--font-ui);
+  font-size: 0.84rem;
+  cursor: pointer;
+  max-width: 48%;
+  text-align: left;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.guide-section-nav-btn:hover {
+  background: var(--bg-tertiary);
+  border-color: var(--accent-color);
+  color: var(--accent-color);
+}
+
+.guide-section-nav-btn span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .modal-header {

@@ -512,6 +512,17 @@ export async function getDirectoryHandle(projectId) {
   });
 }
 
+export async function getAllDirectoryHandles() {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('file_handles', 'readonly');
+    const store = tx.objectStore('file_handles');
+    const req = store.getAll();
+    req.onsuccess = () => resolve(req.result || []);
+    req.onerror = () => reject(tx.error);
+  });
+}
+
 export async function removeDirectoryHandle(projectId) {
   const db = await openDB();
   return new Promise((resolve, reject) => {
@@ -726,9 +737,9 @@ The editor toolbar gives you rich-text formatting whilst storing standard, porta
     synopsis: 'Explains Git-friendly local folder synchronisation, pulling external changes, importing manuscripts, and JSON backups.',
     content: `# Page 1: Local Folder Sync & Backups
 
-Click **☁️ GitHub Sync** in the top bar to push and pull your manuscript directly with a private or shared GitHub repository from any computer or phone—complete with branch support for collaborators and automatic conflict checks. On desktop Chromium browsers, you can also click **Link Local Folder** to mirror your project into numbered Markdown subdirectories on disk and use **Pull from Disk** to reload external edits.
+Click **☁️ GitHub Sync** in the top bar to push and pull your manuscript directly with a private or shared GitHub repository from any computer or phone—complete with branch support for collaborators and automatic conflict checks. For a plain-English, step-by-step walkthrough (including creating a repo, understanding branches, and merging edits), open **📚 Guides → GitHub Sync Guide** in the Navigator on the left or press \`F1\`.
 
-You can also click **Import** to bring in existing Markdown (\`.md\`), Plain Text (\`.txt\`), Scrivener (\`.scriv\`), or JSON backup archives, and manage multiple books from the project switcher in the top-left corner.`
+On desktop Chromium browsers, you can also click **Link Local Folder** to mirror your project into numbered Markdown subdirectories on disk and use **Pull from Disk** to reload external edits. Use **Import** to bring in existing Markdown (\`.md\`), Plain Text (\`.txt\`), Scrivener (\`.scriv\`), or JSON backup archives.`
   });
 
   await createItem({

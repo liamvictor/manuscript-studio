@@ -409,6 +409,105 @@ export function renderDocMarkdown(md = '') {
   return out.join('\n');
 }
 
+/**
+ * Split a bundled Markdown guide on level-2 (`## `) headings into navigable sections
+ * while respecting fenced code blocks.
+ */
+export function splitMarkdownIntoGuideSections(md = '', { docKey = 'guide.md', fallbackTitle = 'Guide' } = {}) {
+  const lines = String(md || '').split(/\r?\n/);
+  let docTitle = fallbackTitle;
+  let foundH1 = false;
+  let inCode = false;
+
+  const introLines = [];
+  const rawSections = [];
+  let currentSection = null;
+
+  const trimOuterBlankAndRules = (arr) => {
+    let start = 0;
+    let end = arr.length;
+    while (start < end && (arr[start].trim() === '' || /^---+$/.test(arr[start].trim()))) start++;
+    while (end > start && (arr[end - 1].trim() === '' || /^---+$/.test(arr[end - 1].trim()))) end--;
+    return arr.slice(start, end);
+  };
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('```')) {
+      inCode = !inCode;
+    }
+
+    if (!inCode && !foundH1 && !currentSection) {
+      const h1 = trimmed.match(/^#\s+(.+)$/);
+      if (h1) {
+        docTitle = h1[1].trim();
+        foundH1 = true;
+        continue;
+      }
+    }
+
+    if (!inCode) {
+      const h2 = trimmed.match(/^##\s+(.+)$/);
+      if (h2) {
+        if (currentSection) {
+          rawSections.push(currentSection);
+        }
+        currentSection = {
+          title: h2[1].trim(),
+          lines: []
+        };
+        continue;
+      }
+    }
+
+    if (currentSection) {
+      currentSection.lines.push(line);
+    } else {
+      introLines.push(line);
+    }
+  }
+
+  if (currentSection) {
+    rawSections.push(currentSection);
+  }
+
+  const intro = trimOuterBlankAndRules(introLines).join('\n');
+
+  const sections = rawSections.length > 0
+    ? rawSections.map((sec, idx) => {
+        const body = trimOuterBlankAndRules(sec.lines).join('\n');
+        const sectionMarkdown = body ? `# ${sec.title}\n\n${body}` : `# ${sec.title}`;
+        return {
+          id: `guide:${docKey}:${idx}`,
+          docKey,
+          index: idx,
+          title: sec.title,
+          markdown: sectionMarkdown,
+          searchText: `${sec.title}\n${body}`.toLowerCase()
+        };
+      })
+    : [
+        {
+          id: `guide:${docKey}:0`,
+          docKey,
+          index: 0,
+          title: docTitle,
+          markdown: String(md || '').trim(),
+          searchText: `${docTitle}\n${md || ''}`.toLowerCase()
+        }
+      ];
+
+  return {
+    id: `guide:${docKey}`,
+    docKey,
+    title: docTitle,
+    intro,
+    fullMarkdown: String(md || ''),
+    sections,
+    searchText: `${docTitle}\n${md || ''}`.toLowerCase()
+  };
+}
+
 function escapeHtml(str = '') {
   return str
     .replace(/&/g, '&amp;')
@@ -659,6 +758,7 @@ export class EditorInstance {
     this.activeItem = null;
     this.saveTimeout = null;
     this.isContinuous = false;
+    this.isReadOnly = false;
     this.continuousDocs = [];
     this.linkPopoverEl = null;
     this.lastFocusedTextarea = null;
@@ -669,22 +769,23 @@ export class EditorInstance {
 
   setupListeners() {
     this.containerEl.addEventListener('input', () => {
-      if (this.mode === 'markdown') return; // Handled directly by raw textarea listeners
+      if (this.isReadOnly || this.mode === 'markdown') return; // Handled directly by raw textarea listeners
       this.hideLinkPopover();
       this.handleInput();
     });
 
     this.containerEl.addEventListener('keydown', (e) => {
+      if (this.isReadOnly) return;
       this.handleKeyDown(e);
     });
 
     this.containerEl.addEventListener('paste', (e) => {
-      if (this.mode === 'markdown') return; // Let native plain-text paste handle raw Markdown
+      if (this.isReadOnly || this.mode === 'markdown') return; // Let native plain-text paste handle raw Markdown
       this.handlePaste(e);
     });
 
     this.containerEl.addEventListener('click', (e) => {
-      if (this.mode === 'markdown') return;
+      if (this.isReadOnly || this.mode === 'markdown') return;
       const anchor = e.target.closest('a[href]');
       if (anchor && this.containerEl.contains(anchor)) {
         const safeUrl = sanitizeUrl(anchor.getAttribute('href') || '');
@@ -753,6 +854,7 @@ export class EditorInstance {
   }
 
   setMode(nextMode) {
+    if (this.isReadOnly) return;
     const targetMode = nextMode === 'markdown' ? 'markdown' : 'wysiwyg';
     if (targetMode === this.mode) {
       this.syncToolbarModeButtons();
@@ -1273,6 +1375,8 @@ export class EditorInstance {
       this.saveTimeout = null;
     }
 
+    if (this.isReadOnly) return;
+
     if (this.isContinuous) {
       // Save each modified section
       const sections = this.containerEl.querySelectorAll('.continuous-section');
@@ -1305,13 +1409,39 @@ export class EditorInstance {
     }
   }
 
+  // Load a read-only formatted documentation / guide view
+  loadReadOnlyView(html) {
+    this.hideLinkPopover();
+    this.isContinuous = false;
+    this.isReadOnly = true;
+    this.continuousDocs = [];
+    this.activeItem = null;
+    this.lastFocusedTextarea = null;
+
+    this.containerEl.classList.remove('raw-markdown-mode');
+    this.containerEl.classList.add('guide-read-only-mode');
+    this.containerEl.removeAttribute('contenteditable');
+    if (this.toolbarEl) {
+      this.toolbarEl.style.display = 'none';
+    }
+    this.containerEl.innerHTML = html;
+
+    const scroller = this.containerEl.closest('.editor-scroll-container');
+    if (scroller) scroller.scrollTop = 0;
+  }
+
   // Load a single document
   loadDocument(item) {
     this.hideLinkPopover();
     this.isContinuous = false;
+    this.isReadOnly = false;
     this.continuousDocs = [];
     this.activeItem = item;
     this.lastFocusedTextarea = null;
+    this.containerEl.classList.remove('guide-read-only-mode');
+    if (this.toolbarEl) {
+      this.toolbarEl.style.display = '';
+    }
 
     if (!item) {
       this.containerEl.classList.remove('raw-markdown-mode');
@@ -1358,9 +1488,14 @@ export class EditorInstance {
   loadContinuousView(folder, descendantDocs) {
     this.hideLinkPopover();
     this.isContinuous = true;
+    this.isReadOnly = false;
     this.continuousDocs = descendantDocs;
     this.activeItem = folder;
     this.lastFocusedTextarea = null;
+    this.containerEl.classList.remove('guide-read-only-mode');
+    if (this.toolbarEl) {
+      this.toolbarEl.style.display = '';
+    }
 
     if (!descendantDocs || descendantDocs.length === 0) {
       this.containerEl.classList.remove('raw-markdown-mode');

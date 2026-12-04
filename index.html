@@ -18,7 +18,7 @@
         <div class="brand-badge" id="brand-logo-btn" title="Manuscript Studio">
           <img src="icon.svg" alt="Manuscript Logo" class="brand-icon" />
           <span>Manuscript</span>
-          <span class="app-version-badge" id="app-version-badge" title="Installed version">v1.3.2</span>
+          <span class="app-version-badge" id="app-version-badge" title="Installed version">v1.3.3</span>
         </div>
         <button class="project-selector-btn" id="project-selector-btn" title="Switch or manage projects">
           <span id="active-project-title">Example Manuscript</span>
@@ -57,7 +57,7 @@
         <button class="icon-btn" id="btn-theme-toggle" title="Toggle Light / Dark theme">
           <span id="theme-icon">🌙</span>
         </button>
-        <button class="icon-btn" id="btn-help-modal" title="User Guide & Help (F1)">
+        <button class="icon-btn" id="btn-help-modal" title="Open Studio Guides in Split Screen (F1)">
           <span style="font-weight: 700; font-size: 1.05rem;">?</span>
         </button>
       </div>
@@ -126,6 +126,22 @@
               </div>
             </div>
             <ul class="navigator-node-list" id="tree-rubbish" style="display: none;"></ul>
+          </div>
+
+          <!-- Built-In Studio Guides Root (Read-Only, Never Exported or Synced) -->
+          <div class="navigator-root-section navigator-guides-section" data-root="guides" id="root-section-guides">
+            <div class="navigator-root-header" id="root-header-guides" data-root="guides" title="Built-in Studio Guides (read-only, never exported or synced to your book)">
+              <div class="navigator-root-left">
+                <span class="navigator-chevron expanded" id="chevron-guides">▶</span>
+                <span>📚</span>
+                <strong>Guides</strong>
+              </div>
+              <div style="display: flex; align-items: center; gap: 4px;">
+                <span class="badge-count" id="count-guides">0</span>
+                <button class="navigator-item-action-btn" id="btn-hide-guides" title="Hide Guides from Navigator (re-open anytime via ? or F1)" style="font-size: 0.7rem;">Hide</button>
+              </div>
+            </div>
+            <ul class="navigator-node-list" id="tree-guides"></ul>
           </div>
         </div>
       </aside>

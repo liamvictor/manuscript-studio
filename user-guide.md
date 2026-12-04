@@ -23,11 +23,12 @@ A typical 300-page novel (**75,000–90,000 words**) is very lightweight across 
 
 The left sidebar represents your **Navigator**, the central hub for organising your project.
 
-### The Three Root Folders
-Each project is structured into three primary root sections:
+### The Project Roots & Built-In Studio Guides
+Each project is structured into three primary root sections, plus a built-in **Guides** section:
 1. **Manuscript:** The book itself. Only items placed inside the Manuscript root are included when exporting the book.
 2. **Reference:** Outlines, character sheets, world-building lore, timelines, and background notes. These notes are excluded from book export but can be viewed side-by-side with your manuscript pages.
 3. **Rubbish:** A safe holding area for deleted items. Items in Rubbish can be restored to their original location at any time or emptied permanently.
+4. **📚 Guides (Built-In & Read-Only):** Sectioned manuals—including the **Complete User Guide**, **GitHub Sync Guide**, and **Sync Architecture**—available automatically in every project without bloating your book's files, exports, local folders, or GitHub repositories. Click any section to read it, click **◫** to open it side-by-side in Split Screen, or click **Hide** when you no longer need it (re-open anytime via **?** or `F1`).
 
 ### Creating & Managing Items
 * **Add Page (`+ 📄 Page` or `Ctrl+N`):** Creates a new document inside the currently selected folder or alongside the selected page.
@@ -90,7 +91,9 @@ Personalise the visual environment to match your reading preferences:
 
 Manuscript Studio keeps a fast offline copy of your project in your browser's IndexedDB database, and gives you two ways to synchronise across devices: **Direct GitHub Sync** (works on PC, Mac, Linux, iPhone, and Android) and **Local Folder Sync** (desktop Chromium browsers).
 
-> For a full technical comparison of all current and planned storage/sync options, see [sync-architecture.md](sync-architecture.md).
+> **New to GitHub or collaborating with another writer?** Read our complete, jargon-free step-by-step walkthrough in **[github-sync-guide.md](github-sync-guide.md)**—covering creating a brand-new book, saving locally and to GitHub, joining an existing repository, understanding branches, and reviewing/merging Pull Requests as the owner.
+>
+> For a technical comparison of all current and planned storage/sync options, see [sync-architecture.md](sync-architecture.md).
 
 ### Option A: Direct GitHub Sync (PC ↔ PC and PC ↔ Phone)
 
@@ -131,8 +134,9 @@ You can co-write or work with an editor using a **shared private GitHub reposito
 
 On desktop Chromium browsers (Chrome, Edge, Brave), you can also mirror your project directly to a local directory on disk (such as a local Git clone, Dropbox, Google Drive, OneDrive, or Syncthing folder):
 1. Click **Link Local Folder** in the top navigation bar.
-2. Select a local folder (either an empty directory or an existing Manuscript Studio folder / local Git repository).
-   * **Existing folders are protected:** If the selected folder already contains `Manuscript/`, `Reference/`, or `manuscript.json`, Manuscript Studio will **not** overwrite it automatically—instead it offers to **Pull from Disk** into your project first.
+2. Select a local folder (either an empty directory, a shared parent folder holding your projects, or an existing Manuscript Studio folder / local Git repository).
+   * **Multi-project protection:** Each project links to its own local folder and records its `projectId` in `manuscript.json`. If you switch projects and select a folder belonging to another project, Manuscript Studio blocks the overwrite and prompts you to choose or create a separate folder. If you select a parent folder containing other projects, it offers to create a dedicated `<project-slug>/` subfolder automatically.
+   * **Existing folders are protected:** If the selected folder already contains `Manuscript/`, `Reference/`, or `manuscript.json` for this project, Manuscript Studio will **not** overwrite it automatically—instead it offers to **Pull from Disk** into your project first.
 3. The studio generates and reads a numbered hierarchy with a `manuscript.json` manifest (preserving exact folder titles and metadata):
    ```
    My-Novel/
@@ -195,4 +199,4 @@ When you are ready to share or publish your manuscript:
 | **Increase Writing Font Size** | `Ctrl + =` / `Ctrl + +` |
 | **Decrease Writing Font Size** | `Ctrl + -` / `Ctrl + _` |
 | **Force Immediate Save** | `Ctrl + S` |
-| **Open Help & Guide** | `F1` |
+| **Open Studio Guides** | `F1` |

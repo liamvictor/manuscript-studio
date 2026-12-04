@@ -2,7 +2,7 @@
  * sw.js - Service Worker for offline PWA operation
  */
 
-const CACHE_NAME = 'manuscript-studio-v15';
+const CACHE_NAME = 'manuscript-studio-v17';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
@@ -17,6 +17,7 @@ const ASSETS_TO_CACHE = [
   './manifest.json',
   './icon.svg',
   './user-guide.md',
+  './github-sync-guide.md',
   './sync-architecture.md',
   './readme.md'
 ];
