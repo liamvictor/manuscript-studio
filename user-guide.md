@@ -91,7 +91,7 @@ Personalise the visual environment to match your reading preferences:
 
 Manuscript Studio keeps a fast offline copy of your project in your browser's IndexedDB database, and gives you two ways to synchronise across devices: **Direct GitHub Sync** (works on PC, Mac, Linux, iPhone, and Android) and **Local Folder Sync** (desktop Chromium browsers).
 
-> **New to GitHub or collaborating with another writer?** Read our complete, jargon-free step-by-step walkthrough in **[github-sync-guide.md](github-sync-guide.md)**—covering creating a brand-new book, saving locally and to GitHub, joining an existing repository, understanding branches, and reviewing/merging Pull Requests as the owner.
+> **Setting up GitHub Sync or collaborating with another writer?** Read the step-by-step walkthrough in **[github-sync-guide.md](github-sync-guide.md)**—covering creating a new book, saving locally and to GitHub, joining an existing repository, working with branches, and reviewing and merging Pull Requests.
 >
 > For a technical comparison of all current and planned storage/sync options, see [sync-architecture.md](sync-architecture.md).
 

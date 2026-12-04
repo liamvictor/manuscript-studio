@@ -56,7 +56,7 @@ Direct browser-to-cloud storage without Git concepts.
 
 - **Google Drive / Dropbox / OneDrive:** Requires registering an OAuth client ID (and a small redirect/PKCE flow). Files can be stored in an app folder or a visible folder in the user's drive.
 - **WebDAV / Nextcloud:** Simple HTTP `PROPFIND` / `GET` / `PUT` / `DELETE` against a user's Nextcloud or self-hosted WebDAV server (requires CORS headers enabled on the server).
-- **When to add:** If non-technical writers want PC ↔ phone sync without creating a GitHub account or Personal Access Token.
+- **When to add:** If writers prefer PC ↔ phone sync without creating a GitHub account or Personal Access Token.
 
 ### 5. Hosted Cloud Database (Firebase Firestore or Supabase)
 

@@ -17,7 +17,7 @@ A fast, lightweight, personal writing studio designed for long-form manuscripts,
      * **Manuscript:** Arbitrary nesting of Parts, Chapters, and Pages.
      * **Reference:** Dedicated root for outlines, character sheets, world-building, and background notes.
      * **Rubbish:** Recoverable holding area with single-click restore or permanent emptying.
-     * **📚 Guides (Built-In):** Sectioned, searchable, read-only Studio Guides (User Guide, Plain-English GitHub Sync Guide, and Sync Architecture) available automatically in every project and openable side-by-side in Split Screen without polluting your book's local folder or GitHub repository.
+     * **📚 Guides (Built-In):** Sectioned, searchable, read-only Studio Guides (User Guide, GitHub Sync Guide, and Sync Architecture) available automatically in every project and openable side-by-side in Split Screen without polluting your book's local folder or GitHub repository.
    * Deterministic drag-and-drop reordering, re-parenting, inline renaming, and duplication.
 
 3. **Multi-Device Synchronisation & Backup**
@@ -56,6 +56,6 @@ Then visit `http://localhost:8080` in your web browser.
 
 ## Documentation
 
-* **[Plain-English GitHub Sync Guide](github-sync-guide.md):** Step-by-step, non-technical walkthrough covering starting a new project, saving locally and to GitHub, joining an existing repository, why branches are useful, and how owners review and merge Pull Requests.
+* **[GitHub Sync Guide](github-sync-guide.md):** Step-by-step walkthrough covering starting a new project, saving locally and to GitHub, joining an existing repository, using branches, and reviewing and merging Pull Requests.
 * **[User Guide](user-guide.md):** Complete walkthrough covering the Navigator, Continuous View, Split Screen, Links, Direct GitHub Sync (PC ↔ Phone), Collaboration, and Multi-Format Export.
 * **[Sync & Storage Architecture](sync-architecture.md):** Detailed overview of current and future storage, multi-device sync, and collaboration options.

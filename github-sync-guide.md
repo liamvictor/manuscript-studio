@@ -1,15 +1,15 @@
-# Plain-English Guide to Saving & Syncing with GitHub
+# Guide to Saving & Syncing with GitHub
 
-This guide walks you through saving your writing locally, backing it up online to **GitHub**, working across multiple devices (like a laptop and a phone), and collaborating with co-authors or editors—**with zero technical jargon required**.
+This guide walks you through saving your writing locally, backing it up online to **GitHub**, working across multiple devices (like a laptop and a phone), and collaborating with co-authors or editors.
 
-> **How to read this guide:** Start with **Section 1** so the key words make complete sense. Then jump straight to the section that matches your role:
-> **Section 2** if you are starting a brand-new book, **Section 3** if you are joining an existing book (or adding your second device), or **Section 4** if you are the book's owner reviewing someone else's edits.
+> **How to use this guide:** Start with **Section 1** for an overview of key terms, then jump to the section that matches your workflow:
+> **Section 3** if you are starting a new book, **Section 4** if you are joining an existing repository (or adding a second device), or **Section 5** if you are reviewing and merging someone else's edits.
 
 ---
 
-## 1. The Big Picture (No Jargon Needed)
+## 1. The Big Picture
 
-Before clicking any buttons, it helps to know how the pieces fit together.
+Here is how Manuscript Studio's storage and sync layers fit together.
 
 ### Where Your Writing Lives
 Manuscript Studio gives you up to **three layers of safety** for your book:
@@ -18,27 +18,27 @@ Manuscript Studio gives you up to **three layers of safety** for your book:
 | :--- | :--- | :---: | :--- |
 | **1. Your Browser (Automatic)** | Saved automatically inside Manuscript Studio as you type. | Yes | Instant saving with every sentence—you never have to press Save. |
 | **2. A Local Folder (Optional, Desktop)** | Real Markdown (`.md`) files mirrored into a normal folder on your computer. | Yes | Easy to browse on your PC/Mac, back up to a USB drive, or sync with Dropbox/OneDrive. |
-| **3. GitHub (Remote Cloud)** | A private online filing cabinet for your book. | Syncs when online | Syncs between PC, Mac, and phone, keeps a complete history of every past draft, and lets editors/co-authors collaborate safely. |
+| **3. GitHub (Remote Cloud)** | Private remote storage and version history for your book. | Syncs when online | Syncs between PC, Mac, and phone, keeps a complete history of every past draft, and lets editors/co-authors collaborate safely. |
 
-### Six Words You Will See (Translated into Plain English)
+### Key Terms
 
-* **Repository (or "Repo"):** Your book's online filing cabinet on GitHub. You can make it **Private** so only you—and anyone you explicitly invite—can see it.
-* **Commit:** A saved snapshot of your entire book at a point in time, with a short note explaining what you did (for example, *"Finished Chapter 3"*). Think of it like saving a dated backup copy, except GitHub keeps **every** snapshot forever so you can always look back.
+* **Repository (or "Repo"):** The remote project space for your book on GitHub. You can make it **Private** so only you—and anyone you explicitly invite—can see it.
+* **Commit:** A saved snapshot of your entire book at a point in time, with a short note explaining what you changed (for example, *"Finished Chapter 3"*). GitHub keeps **every** snapshot in your history so you can always look back.
 * **Push (⬆️):** Sending your latest changes **up** from Manuscript Studio on your device to GitHub.
 * **Pull (⬇️):** Bringing the latest copy **down** from GitHub into Manuscript Studio on your device.
-* **Personal Access Token:** A special "spare key" you create on GitHub. Instead of giving Manuscript Studio your main GitHub password, you give it a spare key that **only** unlocks your book's filing cabinet.
-* **Branch:** A safe working copy of your book. The official version is called **`main`**. Making a branch is like taking a photocopy of the book onto your own desk to make edits without touching the master copy until those edits are approved.
+* **Personal Access Token:** A scoped access credential you create on GitHub so Manuscript Studio can sync only your book's repository without needing your main GitHub password.
+* **Branch:** An isolated working copy of your book. The official version is called **`main`**. Working on a separate branch lets you make edits without modifying `main` until those edits are reviewed and merged.
 
 ---
 
-## 2. Understanding Branches (and Why They Are So Useful)
+## 2. Understanding Branches
 
 If you have ever saved files named `Book_Final.docx`, `Book_Final_v2.docx`, and `Book_Final_SarahEdits_REAL.docx`, **branches** solve that problem for good.
 
-### The Master Copy vs. Your Desk Copy
-Imagine your book sits in a binder labelled **`main`**. That binder is always the clean, official, approved version of the manuscript.
+### The Main Branch vs. Working Branches
+The **`main`** branch holds the clean, official, approved version of the manuscript.
 
-When you—or an editor or co-author—want to work on changes without risking the official draft, you work on a **branch** (for example, `sarah-chapter-2-edits` or `alternate-ending`):
+When you—or an editor or co-author—want to work on changes without altering the official draft, you work on a separate **branch** (for example, `sarah-chapter-2-edits` or `alternate-ending`):
 
 ```
 Official book (main):   Draft 1 ─────── Draft 2 ─────────────────── Draft 3 (Merged!)
@@ -47,12 +47,12 @@ Editor's branch                             └── Sarah's edits ────
 (sarah-chapter-2-edits):                    (reviewed via Pull Request)
 ```
 
-### Four Reasons Writers Love Branches
+### Why Use Branches
 
-1. **You cannot accidentally ruin the official draft:** Because your changes go onto your own branch, `main` stays completely untouched until the owner reviews and approves them.
-2. **Two people can edit at the same time:** Alex can work on `alex-chapter-4` while Sam proofreads on `sam-chapter-1`. Neither person overwrites the other's work.
-3. **Line-by-line review before accepting changes:** When a branch is ready, the writer opens a **Pull Request** on GitHub. GitHub highlights every deleted word in **red** and every added word in **green**, making editorial review effortless.
-4. **Fearless experimenting for solo writers:** Even if you work completely alone, you can switch to a branch called `try-new-ending`, rewrite the final chapter, and decide later whether to merge it into `main`—or simply abandon the branch and go right back to `main`.
+1. **Protect the official draft:** Because your changes go onto your own branch, `main` stays untouched until the owner reviews and approves them.
+2. **Edit in parallel:** Alex can work on `alex-chapter-4` while Sam proofreads on `sam-chapter-1`. Neither person overwrites the other's work.
+3. **Line-by-line review before accepting changes:** When a branch is ready, the writer opens a **Pull Request** on GitHub. GitHub highlights every deleted word in **red** and every added word in **green**, making editorial review straightforward.
+4. **Experiment without risk:** Even when working solo, you can switch to a branch called `try-new-ending`, rewrite the final chapter, and decide later whether to merge it into `main`—or abandon the branch and return to `main`.
 
 ### Good Branch Names
 Keep branch names short, lowercase, and use hyphens instead of spaces:
@@ -101,9 +101,9 @@ If you do not have a GitHub account yet, visit [github.com](https://github.com) 
 6. Click **Create repository**.
 7. Make a note of your repository address in the format `your-username/your-repo-name` (for example, `jane-author/the-glass-harbour`). You can also simply copy the webpage URL from your browser's address bar.
 
-### Step 4: Create Your "Spare Key" (Fine-Grained Personal Access Token)
+### Step 4: Create a Fine-Grained Personal Access Token
 
-You only need to do this once per device (or you can store the key safely in a password manager).
+You only need to do this once per device (or you can store the token safely in a password manager).
 
 1. On GitHub, click your **profile picture** in the top-right corner and choose **Settings**.
 2. Scroll to the very bottom of the left-hand menu and click **Developer settings**.
@@ -153,7 +153,7 @@ Follow this section if the book **already exists on GitHub**—either because:
 * A project owner invited you to collaborate on their book, **or**
 * You are the owner setting up Manuscript Studio on a second device (such as your phone, tablet, or second computer).
 
-### Step 1: Accept the Invitation & Create Your Own Spare Key
+### Step 1: Accept the Invitation & Create a Personal Access Token
 
 * **If you are a collaborator or editor:** First open the invitation email from GitHub (or visit the repository link) and click **Accept invitation**. You need a free GitHub account of your own.
 * **Create your Fine-Grained Personal Access Token:** Follow **Step 4 of Section 3** above (`Profile picture → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token`).
@@ -221,7 +221,7 @@ If you worked on your own branch (Option A above), your changes are now safely o
 4. Type a clear **Title** (for example, `Copy edits for Chapter 2`) and a short note in the **Description** box summarising what you changed or any questions for the author.
 5. Click **Create pull request**.
 
-That's it! GitHub notifies the owner automatically, and they can now review and merge your work.
+GitHub notifies the owner automatically so they can review and merge your work.
 
 ---
 
@@ -272,9 +272,9 @@ Merging happens on GitHub, so the final step is bringing that freshly merged `ma
 
 ---
 
-## 6. Everyday Good Habits & Safety Rules
+## 6. Recommended Workflow & Conflict Handling
 
-### The Golden Rule
+### Core Habit
 > **Pull before you start writing. Push when you finish writing.**
 
 Following that single habit prevents almost every sync headache.
@@ -289,7 +289,7 @@ Inside **☁️ GitHub Sync**, there is a checkbox: **Auto-push to GitHub 4 seco
 ### What If I See a "Remote Branch Has Newer Commits" Warning?
 This happens if you forgot to **Pull** before editing—for example, you edited Chapter 2 on your phone, pushed it, and then typed a new paragraph on your laptop without pulling first.
 
-**Do not panic—none of your writing is lost!** Here is the safest way to handle it:
+**None of your writing is lost.** Here is the safest way to handle it:
 
 1. Click **Cancel** on the overwrite warning (do **not** click OK unless you are 100% sure you want to throw away the newer version on GitHub).
 2. Change the **Branch** name in **☁️ GitHub Sync** to a temporary rescue name (for example, `laptop-rescue-edits`), click **Save Settings**, and click **⬆️ Push to GitHub**.
@@ -310,7 +310,7 @@ This happens if you forgot to **Pull** before editing—for example, you edited 
 
 ---
 
-## 8. Quick Reference Cheat Sheet
+## 8. Quick Reference
 
 | I want to… | Where to click |
 | :--- | :--- |
